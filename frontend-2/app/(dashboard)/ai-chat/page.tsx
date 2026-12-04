@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import { AiChatSources } from "@/app/components/ai-chat-sources";
+import { AIChatFailureNotice, describeAIChatFailure, type AIChatFailure } from "@/app/components/ai-chat-failure";
 import { ChatMarkdown } from "@/app/components/chat-markdown";
 import {
   AlertDialog,
@@ -57,17 +58,13 @@ type ThreadMessage = {
   content: string;
   sources: AIChatSource[];
   evidence_status: AIChatEvidenceStatus | null;
-  error?: string;
+  error?: AIChatFailure;
   reindexState: ReindexState;
   reindexFeedback: string | null;
 };
 
 const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-offset-1";
-
-const GENERIC_CHAT_ERROR = "Zabt could not answer that question right now. Please try again.";
-const UNAVAILABLE_CHAT_ERROR =
-  "Zabt is temporarily unavailable. Please wait a moment and try again.";
 
 const updatedAtFormatter = new Intl.DateTimeFormat(undefined, {
   month: "short",
@@ -112,12 +109,7 @@ function AssistantMessage({ message, onReindex }: AssistantMessageProps) {
       </p>
 
       {message.error ? (
-        <div role="alert" className="rounded-lg border border-primary/25 bg-primary/10 p-3 text-sm text-stone-700">
-          <div className="flex items-start gap-2">
-            <AlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-primary" />
-            <p>{message.error}</p>
-          </div>
-        </div>
+        <AIChatFailureNotice failure={message.error} />
       ) : (
         <ChatMarkdown
           content={message.content || "Zabt did not return an answer for that question."}
@@ -298,9 +290,8 @@ export default function AIChatPage() {
         setAnnouncement(answer ? "Zabt answered." : "Zabt did not return an answer.");
         void loadConversations(groupId, { silent: true });
       } catch (error) {
-        const status = getApiErrorStatus(error);
-        const errorMessage = status === 503 ? UNAVAILABLE_CHAT_ERROR : GENERIC_CHAT_ERROR;
-        setChatError(errorMessage);
+        const failure = describeAIChatFailure(error);
+        setChatError(failure.tone === "error" ? failure.message : null);
         setAnnouncement("");
         setMessages((current) => [
           ...current,
@@ -313,7 +304,7 @@ export default function AIChatPage() {
             evidence_status: null,
             reindexState: "idle",
             reindexFeedback: null,
-            error: errorMessage,
+            error: failure,
           },
         ]);
       } finally {

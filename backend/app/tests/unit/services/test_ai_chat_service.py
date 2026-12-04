@@ -4,11 +4,14 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
-from fastapi import HTTPException, status
+import httpx
 import pytest
+from fastapi import HTTPException, status
+from openai import OpenAI
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel
@@ -462,6 +465,67 @@ def test_llm_runtime_failure_becomes_stable_503_and_persists_nothing(
     with pytest.raises(HTTPException) as exc_info:
         service.chat(group_id=2, user_id=1, message="Question?", limit=8)
 
+    assert exc_info.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert exc_info.value.detail == "chat unavailable"
+    assert conversation_service.list_for_group(owner_id=1, group_id=2) == []
+
+
+@pytest.mark.parametrize(
+    ("provider_message", "expected_log"),
+    [
+        (
+            "OpenAIException - you (test-account) have reached your weekly usage limit, "
+            "add usage credits: https://gateway.example.test/settings (ref: private-ref)",
+            "ai chat provider weekly usage limit exhausted upstream_status=429 group_id=2 user_id=1",
+        ),
+        (
+            "Too many requests per minute (ref: private-ref)",
+            "ai chat provider unavailable group_id=2 user_id=1",
+        ),
+    ],
+    ids=["weekly-quota", "ordinary-rate-limit"],
+)
+def test_chat_logs_weekly_usage_limit_without_provider_body(
+    provider_message: str,
+    expected_log: str,
+    conversation_service: AIChatConversationService,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log_name = "app.services.ai_chat"
+    chat_logger = logging.getLogger(log_name)
+    monkeypatch.setattr(chat_logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(chat_logger, "propagate", False)
+    caplog.set_level(logging.ERROR, logger=log_name)
+
+    def reject(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            json={"error": {"message": provider_message, "type": "throttling_error", "code": "429"}},
+        )
+
+    with OpenAI(
+        api_key="test-key",
+        base_url="https://gateway.example.test/v1",
+        http_client=httpx.Client(transport=httpx.MockTransport(reject)),
+        max_retries=0,
+    ) as client:
+        service = AIChatService(
+            retrieval_service=FakeRetrieval(_evidence()),
+            client=client,
+            model="test-model",
+            conversation_service=conversation_service,
+            group_service=SimpleNamespace(get_accessible=lambda *_: SimpleNamespace(description=None)),
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            service.chat(group_id=2, user_id=1, message="Where is the documentation?", limit=8)
+
+    records = [
+        record for record in caplog.records if record.name == log_name and record.levelno >= logging.ERROR
+    ]
+    assert [(record.levelno, record.getMessage(), record.exc_info) for record in records] == [
+        (logging.ERROR, expected_log, None),
+    ]
     assert exc_info.value.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     assert exc_info.value.detail == "chat unavailable"
     assert conversation_service.list_for_group(owner_id=1, group_id=2) == []

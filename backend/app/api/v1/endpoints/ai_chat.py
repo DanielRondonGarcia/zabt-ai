@@ -7,11 +7,12 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from app.api import deps
 from app.models import AIChatConversationDetail, AIChatConversationSummary, User
-from app.services.ai_chat import EvidenceStatus, ai_chat_service
+from app.services.ai_chat import EvidenceStatus, WeeklyUsageLimitExhausted, ai_chat_service
 from app.services.ai_chat_conversations import ai_chat_conversation_service
 from app.services.group import group_service
 
@@ -62,13 +63,19 @@ def chat(
     current_user: User = Depends(deps.get_current_active_user),
 ) -> Any:
     """Answer one message; the service validates conversation ownership (404/403) and group match (409)."""
-    return ai_chat_service.chat(
-        group_id=payload.group_id,
-        user_id=current_user.id,
-        message=payload.message,
-        limit=payload.limit,
-        conversation_id=payload.conversation_id,
-    )
+    try:
+        return ai_chat_service.chat(
+            group_id=payload.group_id,
+            user_id=current_user.id,
+            message=payload.message,
+            limit=payload.limit,
+            conversation_id=payload.conversation_id,
+        )
+    except WeeklyUsageLimitExhausted as exc:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail, "code": "weekly_usage_limit_exhausted"},
+        )
 
 
 @router.get("/conversations", response_model=list[AIChatConversationSummary])
