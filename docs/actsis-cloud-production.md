@@ -150,5 +150,11 @@ For logs, use the actual profile service names:
 docker compose --profile cloud-actsis logs --tail=200 api-cloud-actsis worker-cloud-actsis beat-cloud-actsis web-cloud-actsis
 ```
 
+For AI Chat, `ai chat provider weekly usage limit exhausted upstream_status=429` means the model
+provider explicitly reported an exhausted weekly quota. Check the provider's quota or use a
+validated fallback model. Only this failure includes the `weekly_usage_limit_exhausted` code in
+its 503 response, so AI Chat shows an amber warning in the thread. The log entry does not include
+the provider response body or chat content.
+
 Do not use `docker compose down -v` for restart, rollback, or maintenance; that removes persistent
 database, Redis, MinIO, Qdrant, and media volumes.

@@ -8,9 +8,11 @@ from collections.abc import Iterator
 from datetime import datetime
 from types import SimpleNamespace
 
+import httpx
+import pytest
 from fastapi import FastAPI, HTTPException, status
 from fastapi.testclient import TestClient
-import pytest
+from openai import OpenAI
 
 from app.api import deps
 from app.models import (
@@ -233,6 +235,40 @@ def test_llm_failure_returns_stable_503(
 
     assert response.status_code == 503, response.text
     assert response.json() == {"detail": "chat unavailable"}
+
+
+def test_weekly_usage_limit_returns_a_safe_code_with_the_existing_503(
+    test_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.api.v1.endpoints import ai_chat
+    from app.services.ai_chat import AIChatService
+
+    def reject(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            json={"error": {"message": "You have reached your weekly usage limit (ref: private-ref)"}},
+        )
+
+    def unexpected_write(*_args, **_kwargs):
+        pytest.fail("a rejected provider completion must not save a conversation or turn")
+
+    with OpenAI(
+        api_key="test-key",
+        base_url="https://gateway.example.test/v1",
+        http_client=httpx.Client(transport=httpx.MockTransport(reject)),
+        max_retries=0,
+    ) as client:
+        service = AIChatService(
+            client=client,
+            retrieval_service=SimpleNamespace(search=lambda **_: []),
+            group_service=SimpleNamespace(get_accessible=lambda *_: SimpleNamespace(description=None)),
+            conversation_service=SimpleNamespace(create=unexpected_write, append_turn=unexpected_write),
+        )
+        monkeypatch.setattr(ai_chat, "ai_chat_service", service)
+        response = test_client.post("/ai-chat/", json={"group_id": 1, "message": "hello"})
+
+    assert response.status_code == 503, response.text
+    assert response.json() == {"detail": "chat unavailable", "code": "weekly_usage_limit_exhausted"}
 
 
 # ── Conversation endpoints ────────────────────────────────────────────────────

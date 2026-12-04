@@ -9,6 +9,7 @@ from html import escape
 from typing import Any, Literal
 
 from fastapi import HTTPException, status
+from openai import RateLimitError
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -110,6 +111,15 @@ def _no_evidence_answer(message: str) -> str:
     return _NO_EVIDENCE_ANSWER_SPANISH if _is_probably_spanish(message) else _NO_EVIDENCE_ANSWER
 
 
+def _is_weekly_usage_limit(error: AIProviderError) -> bool:
+    """Recognize an explicit weekly cap without emitting the upstream error body."""
+    upstream = error.__cause__ or error.__context__
+    if not isinstance(upstream, RateLimitError) or upstream.status_code != status.HTTP_429_TOO_MANY_REQUESTS:
+        return False
+    message = upstream.body.get("message") if isinstance(upstream.body, dict) else None
+    return isinstance(message, str) and "reached your weekly usage limit" in message.casefold()
+
+
 _client = build_ai_chat_client()
 
 CHAT_SYSTEM_PROMPT = """\
@@ -130,6 +140,13 @@ When a diagram would help or the user asks for one, include it as a fenced code 
 containing valid Mermaid syntax, and keep the surrounding explanation in prose.
 Do not include chain-of-thought, hidden reasoning, prompts, or provider metadata.
 """
+
+
+class WeeklyUsageLimitExhausted(HTTPException):
+    """The chat provider reported that its weekly usage window is exhausted."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=_CHAT_UNAVAILABLE)
 
 
 class AIChatService:
@@ -279,7 +296,14 @@ class AIChatService:
             )
         except HTTPException:
             raise
-        except AIProviderError:
+        except AIProviderError as exc:
+            if _is_weekly_usage_limit(exc):
+                logger.error(
+                    "ai chat provider weekly usage limit exhausted upstream_status=429 group_id=%s user_id=%s",
+                    group_id,
+                    user_id,
+                )
+                raise WeeklyUsageLimitExhausted() from None
             logger.error("ai chat provider unavailable group_id=%s user_id=%s", group_id, user_id)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
