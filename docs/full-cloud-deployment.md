@@ -101,9 +101,10 @@ explicit field names and types. SDK validation remains mandatory. If the model
 wraps an otherwise valid JSON object in a single Markdown code block, the worker
 removes that framing and validates the object against the same schema. Invalid
 or ambiguous responses still fail the stage without saving partial output. An
-empty completion (including missing choices or whitespace-only content) gets
-one additional request for that transcript window only. If it is still unusable,
-the stage fails without returning partial output. A refusal, unexpected tool
+empty completion (including missing choices or whitespace-only content) or a
+JSON syntax error in an unfenced response gets one additional request for that
+transcript window only. If the retry is still unusable, the stage fails without
+returning partial output. A refusal, unexpected tool
 call, or nonempty unparsed response is not retried by this recovery. These
 missing-output errors identify the window and reason without including transcript
 or response text.

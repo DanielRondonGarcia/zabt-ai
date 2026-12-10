@@ -559,7 +559,10 @@ class MeetingIntelligenceService:
                             raw.strip(), re.DOTALL | re.IGNORECASE,
                         )
                         if fenced is None:
-                            raise
+                            if attempt == 1:
+                                logger.warning("%s: invalid JSON; retrying once", label)
+                                continue
+                            raise ValueError(f"{label}: Invalid JSON after 2 attempts") from None
                         try:
                             parsed = pydantic_model.model_validate_json(fenced.group(1))
                         except ValidationError:

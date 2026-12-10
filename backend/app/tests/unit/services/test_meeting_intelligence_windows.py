@@ -403,6 +403,37 @@ def test_short_invalid_generic_output_fails_without_minimal_fallback(monkeypatch
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize("recovers", [True, False])
+def test_structured_extraction_retries_only_the_window_with_malformed_json(monkeypatch, recovers):
+    requests = []
+
+    def parse(**kwargs):
+        requests.append(kwargs)
+        if len(requests) == 1:
+            content = '{"summary": "First"}'
+        elif len(requests) == 3 and recovers:
+            content = '{"summary": "Second"}'
+        else:
+            content = '{"summary": "synthetic private content",}'
+        return _response(kwargs["response_format"].model_validate_json(content).model_dump())
+
+    monkeypatch.setattr(
+        meeting_intelligence, "_client",
+        SimpleNamespace(beta=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(parse=parse)))),
+    )
+    transcript = "word " * 1000
+    extract = meeting_intelligence.intelligence_service.extract_structured_output
+    if recovers:
+        assert extract(transcript, "generic")["summary"] == "First\n\nSecond"
+    else:
+        with pytest.raises(ValueError) as error:
+            extract(transcript, "generic")
+        assert str(error.value) == "Structured extraction window 2/2: Invalid JSON after 2 attempts"
+    assert len(requests) == 3
+    assert requests[1] == requests[2]
+    assert "".join(r["messages"][1]["content"] for r in requests[:2]) == transcript
+
+
 @pytest.mark.parametrize("empty_choice", [False, True])
 def test_structured_extraction_retries_only_the_empty_window(monkeypatch, empty_choice):
     requests = []
