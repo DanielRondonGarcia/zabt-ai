@@ -422,6 +422,22 @@ MEETING_TYPE_PROMPTS: dict = {
 }
 
 
+def _repair_unescaped_control_characters(raw: str):
+    """Recover JSON the provider broke only with unescaped control characters.
+
+    Some completion routes emit a literal tab or newline inside a string
+    value. pydantic-core's strict parser rejects the whole response with
+    ``json_invalid`` ("control character"), while the standard library's lenient
+    parser tolerates exactly that defect and nothing structural. The decoded
+    object is still validated against the model, so truncation or a schema
+    mismatch keeps failing instead of saving partial highlights.
+    """
+    try:
+        return HighlightsExtraction.model_validate(json.loads(raw, strict=False))
+    except (ValidationError, ValueError):
+        return None
+
+
 class MeetingIntelligenceService:
     """Extracts structured intelligence from meeting transcripts."""
 
@@ -487,6 +503,8 @@ class MeetingIntelligenceService:
                         break
                     except ValidationError:
                         parsed = None
+                if parsed is None and isinstance(raw, str):
+                    parsed = _repair_unescaped_control_characters(raw)
                 if parsed is None:
                     if timed or len(windows) > 1:
                         raise  # Never save a partial timed or multi-window extraction.
