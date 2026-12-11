@@ -54,6 +54,31 @@ def test_first_fenced_json_block_is_selected(monkeypatch):
     }
 
 
+def test_unescaped_control_character_in_string_is_repaired(monkeypatch):
+    # The provider emitted a literal newline inside a string value; pydantic-core's
+    # strict JSON parser rejects it with json_invalid "control character".
+    raw = (
+        '{\n "chapters": [\n  {"title": "Topic", "description": "line one\nline two", '
+        '"timestamp_start": 5065.006\n }\n ]\n}'
+    )
+    monkeypatch.setattr(intelligence, "_client", _client(_invalid_json_response(raw)))
+    monkeypatch.setattr(intelligence, "_timed_evidence_windows", lambda segments: ["timed"])
+    result = intelligence.MeetingIntelligenceService().extract_highlights("", segments=[object()])
+    assert result["action_items"] == []
+    assert result["key_questions"] == []
+    assert result["chapters"][0]["title"] == "Topic"
+    assert result["chapters"][0]["description"] == "line one\nline two"
+    assert result["chapters"][0]["timestamp_start"] == 5065.006
+
+
+def test_truncated_json_still_fails_for_timed_highlights(monkeypatch):
+    raw = '{"chapters": [{"title": "Topic", "description": "unterminated'
+    monkeypatch.setattr(intelligence, "_client", _client(_invalid_json_response(raw)))
+    monkeypatch.setattr(intelligence, "_timed_evidence_windows", lambda segments: ["timed"])
+    with pytest.raises(ValidationError):
+        intelligence.MeetingIntelligenceService().extract_highlights("", segments=[object()])
+
+
 def test_existing_parsed_response_is_preserved(monkeypatch):
     parsed = intelligence.HighlightsExtraction(chapters=[{"title": "Topic", "timestamp_start": 0}])
     parse = Mock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(parsed=parsed))]))
