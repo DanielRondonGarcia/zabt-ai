@@ -27,6 +27,7 @@ from app.services.meeting_processing_audit import (
     sanitize_message,
 )
 from app.services.meeting_recovery import summary_is_usable
+from app.services.meeting_search import search_meetings
 from app.services.transcript_fingerprint import transcript_fingerprint
 
 logger = logging.getLogger(__name__)
@@ -194,6 +195,7 @@ class MeetingService(BaseService):
         skip: int = 0,
         limit: int = 100,
         group_id: int | None = None,
+        q: str | None = None,
     ) -> List[Meeting]:
         """List meetings without heavy text columns. summary_text is truncated to 300 chars."""
         with Session(engine) as session:
@@ -221,15 +223,17 @@ class MeetingService(BaseService):
                 Meeting.youtube_channel,
                 Meeting.summary_edited,
                 Meeting.visual_breakdown_status,
-                func.left(Meeting.summary_text, 300).label("summary_text"),
+                func.substr(Meeting.summary_text, 1, 300).label("summary_text"),
             ]
             statement = select(*light_cols)
             if group_id is None:
                 statement = statement.where(Meeting.owner_id == owner_id)
             else:
                 statement = statement.where(Meeting.group_id == group_id)
+            if q and q.strip():
+                statement = search_meetings(statement, q)
             statement = (
-                statement.order_by(Meeting.created_at.desc())
+                statement.order_by(Meeting.created_at.desc(), Meeting.id.desc())
                 .offset(skip)
                 .limit(limit)
             )

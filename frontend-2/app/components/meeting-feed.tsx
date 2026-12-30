@@ -4,7 +4,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { ChevronDown, MoreVertical, Trash2 } from "lucide-react";
+import { ChevronDown, MoreVertical, Search, Trash2, X } from "lucide-react";
 import { getMeetings } from "@/app/lib/api";
 import type { Meeting } from "@/app/lib/api";
 import { StatusBadge } from "@/app/components/status-badge";
@@ -268,42 +268,86 @@ function DateGroup({
 const PAGE_SIZE = 5;
 
 export function MeetingFeed() {
+    const [value, setValue] = useState("");
+    const input = useRef<HTMLInputElement>(null);
+    const query = value.trim();
+
+    return (
+        <div className="space-y-4">
+            <div role="search" className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 text-muted-foreground focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
+                <Search className="size-4 shrink-0" aria-hidden="true" />
+                <input
+                    ref={input}
+                    type="search"
+                    aria-label="Search meetings by title, description or summary"
+                    placeholder="Search meetings by title, topic or keyword…"
+                    value={value}
+                    maxLength={120}
+                    autoComplete="off"
+                    onChange={(e) => setValue(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Escape") setValue(""); }}
+                    className="h-10 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+                />
+                {value && (
+                    <button
+                        type="button"
+                        aria-label="Clear search"
+                        onClick={() => { setValue(""); input.current?.focus(); }}
+                        className="rounded-md p-1.5 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                        <X className="size-4" aria-hidden="true" />
+                    </button>
+                )}
+            </div>
+            <MeetingResults key={query} query={query} />
+        </div>
+    );
+}
+
+function MeetingResults({ query }: { query: string }) {
     const [meetings, setMeetings] = useState<Meeting[]>([]);
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
     const [hasMore, setHasMore] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
-    const refreshFeed = () => {
-        getMeetings(0, PAGE_SIZE)
-            .then((data) => {
-                const results = data ?? [];
-                setMeetings(results);
-                setHasMore(results.length >= PAGE_SIZE);
-            })
-            .catch(() => setError("Could not load meetings."))
-            .finally(() => setLoading(false));
-    };
-
     useEffect(() => {
-        refreshFeed();
+        let controller: AbortController | undefined;
+        const handleRefresh = () => {
+            controller?.abort();
+            controller = new AbortController();
+            const { signal } = controller;
+            getMeetings(0, PAGE_SIZE + 1, undefined, { q: query, signal })
+                .then((data) => {
+                    if (signal.aborted) return;
+                    const results = data ?? [];
+                    setMeetings(results.slice(0, PAGE_SIZE));
+                    setHasMore(results.length > PAGE_SIZE);
+                    setError(null);
+                })
+                .catch(() => { if (!signal.aborted) setError("Could not load meetings."); })
+                .finally(() => { if (!signal.aborted) setLoading(false); });
+        };
 
-        const handleRefresh = () => refreshFeed();
+        const timer = query ? window.setTimeout(handleRefresh, 220) : undefined;
+        if (!query) handleRefresh();
         window.addEventListener("youtube-url-submitted", handleRefresh);
         window.addEventListener("meeting-processing-complete", handleRefresh);
         return () => {
+            window.clearTimeout(timer);
+            controller?.abort();
             window.removeEventListener("youtube-url-submitted", handleRefresh);
             window.removeEventListener("meeting-processing-complete", handleRefresh);
         };
-    }, []);
+    }, [query]);
 
     const loadMore = async () => {
         setLoadingMore(true);
         try {
-            const data = await getMeetings(meetings.length, PAGE_SIZE);
+            const data = await getMeetings(meetings.length, PAGE_SIZE + 1, undefined, { q: query });
             const results = data ?? [];
-            setMeetings((prev) => [...prev, ...results]);
-            setHasMore(results.length >= PAGE_SIZE);
+            setMeetings((prev) => [...prev, ...results.slice(0, PAGE_SIZE)]);
+            setHasMore(results.length > PAGE_SIZE);
         } catch {
             // Silently fail — user can retry
         } finally {
@@ -318,7 +362,7 @@ export function MeetingFeed() {
         if (hasActive && !pollRef.current) {
             pollRef.current = setInterval(async () => {
                 try {
-                    const data = await getMeetings(0, meetings.length);
+                    const data = await getMeetings(0, meetings.length, undefined, { q: query });
                     setMeetings(data ?? []);
                 } catch { /* ignore poll errors */ }
             }, 5000);
@@ -332,7 +376,7 @@ export function MeetingFeed() {
                 pollRef.current = null;
             }
         };
-    }, [meetings]);
+    }, [meetings, query]);
 
     const handleDeleteFromFeed = async (id: number) => {
         try {
@@ -346,6 +390,7 @@ export function MeetingFeed() {
     };
 
     if (loading) {
+        if (query) return <p role="status" className="py-4 text-sm text-muted-foreground">Searching meetings…</p>;
         return (
             <div className="space-y-2">
                 <SkeletonCard />
@@ -364,6 +409,12 @@ export function MeetingFeed() {
     }
 
     if (meetings.length === 0) {
+        if (query) return (
+            <div role="status" className="py-10 text-center">
+                <p className="font-medium text-foreground">No matching meetings</p>
+                <p className="mt-1 text-sm text-muted-foreground">Try fewer words or a different topic.</p>
+            </div>
+        );
         return (
             <div className="text-center py-12">
                 <div className="w-12 h-12 rounded-lg bg-stone-100 flex items-center justify-center mx-auto mb-4">
@@ -381,14 +432,18 @@ export function MeetingFeed() {
         );
     }
 
-    const sorted = [...meetings].sort(
-        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-    );
-    const groups = groupByDate(sorted);
-
     return (
         <div className="space-y-6">
-            {groups.map(({ label, meetings: groupMeetings }) => (
+            {query ? (
+                <div>
+                    <p role="status" className="mb-3 text-sm text-muted-foreground">
+                        {meetings.length}{hasMore ? "+" : ""} {meetings.length === 1 && !hasMore ? "match" : "matches"} · Best matches first
+                    </p>
+                    {meetings.map(meeting => (
+                        <MeetingFeedCard key={meeting.id} meeting={meeting} onDelete={handleDeleteFromFeed} />
+                    ))}
+                </div>
+            ) : groupByDate(meetings).map(({ label, meetings: groupMeetings }) => (
                 <DateGroup
                     key={label}
                     label={label}
