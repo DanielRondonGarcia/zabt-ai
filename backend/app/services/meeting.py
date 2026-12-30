@@ -300,10 +300,9 @@ class MeetingService(BaseService):
             return None
         meeting.status = status
         meeting.sub_status = sub_status
-        meeting = self.save(meeting)
-
         if status == "processing":
-            self.touch_processing_heartbeat(meeting_id)
+            meeting.processing_heartbeat_at = datetime.utcnow()
+        meeting = self.save(meeting)
 
         self._publish_sub_status(meeting_id, sub_status)
         return meeting
@@ -327,8 +326,6 @@ class MeetingService(BaseService):
             session.commit()
             session.refresh(meeting)
 
-        if status == "processing":
-            self.touch_processing_heartbeat(meeting_id)
         self._publish_sub_status(meeting_id, sub_status)
         return meeting
 
@@ -1245,12 +1242,12 @@ class MeetingService(BaseService):
     def count_active_youtube(self, owner_id: int) -> int:
         """Count active YouTube ingestions for a user (queued or processing)."""
         with Session(engine) as session:
-            statement = select(Meeting).where(
+            statement = select(func.count()).select_from(Meeting).where(
                 Meeting.owner_id == owner_id,
                 Meeting.source_type == "youtube",
                 Meeting.status.in_(["queued", "processing"]),
             )
-            return len(session.exec(statement).all())
+            return session.exec(statement).one()
 
     def update_field(self, meeting_id: int, field: str, value) -> Optional[Meeting]:
         """Update a single field on a meeting."""

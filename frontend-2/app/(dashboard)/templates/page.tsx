@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Afeef Janjua
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { SummaryTemplate, getTemplates, setDefaultTemplate } from "@/app/lib/api";
 import { Plus } from "lucide-react";
@@ -17,28 +17,19 @@ export default function TemplatesPage() {
   const [loading, setLoading] = useState(true);
   const [userDefaultId, setUserDefaultId] = useState<number | null>(null);
 
-  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(searchParams.get("new") === "1");
+  const [previousSearchParams, setPreviousSearchParams] = useState(searchParams.toString());
+  if (previousSearchParams !== searchParams.toString()) {
+    setPreviousSearchParams(searchParams.toString());
+    if (searchParams.get("new") === "1") setShowCreateModal(true);
+  }
   const [pickerTemplate, setPickerTemplate] = useState<SummaryTemplate | null>(null);
 
-  const loadTemplates = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await getTemplates();
-      setTemplates(data);
-    } finally {
-      setLoading(false);
-    }
+  useEffect(() => {
+    getTemplates()
+      .then(setTemplates)
+      .finally(() => setLoading(false));
   }, []);
-
-  useEffect(() => {
-    loadTemplates();
-  }, [loadTemplates]);
-
-  useEffect(() => {
-    if (searchParams.get("new") === "1") {
-      setShowCreateModal(true);
-    }
-  }, [searchParams]);
 
   const handleSetDefault = async (tmpl: SummaryTemplate) => {
     await setDefaultTemplate(tmpl.id);

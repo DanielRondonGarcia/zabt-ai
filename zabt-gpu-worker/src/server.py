@@ -4,7 +4,6 @@
 
 import os
 import tempfile
-import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
@@ -14,6 +13,7 @@ import torch
 import whisperx
 from fastapi import FastAPI
 
+from src.audio_download import download_audio
 from src.config import settings
 from src.logging import get_logger
 from src.models import TranscriptionJobInput
@@ -63,7 +63,7 @@ def _process_job(job_id: str, input_data: TranscriptionJobInput):
         # Download audio
         with tempfile.NamedTemporaryFile(delete=False, suffix=".audio") as tmp:
             tmp_path = tmp.name
-        urllib.request.urlretrieve(input_data.audio_url, tmp_path)
+        download_audio(input_data.audio_url, tmp_path)
 
         from src.audio_validation import validate_audio_stream
         validate_audio_stream(tmp_path)
