@@ -99,22 +99,13 @@ function GroupFormDialog({
   onSaved,
 }: GroupFormDialogProps) {
   const isEditing = Boolean(group);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
+  const [name, setName] = useState(group?.name ?? "");
+  const [description, setDescription] = useState(group?.description ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reindexPending, setReindexPending] = useState<GroupReindexPendingDetail | null>(null);
   const [reindexing, setReindexing] = useState(false);
   const [reindexFeedback, setReindexFeedback] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setName(group?.name ?? "");
-    setDescription(group?.description ?? "");
-    setError(null);
-    setReindexPending(null);
-    setReindexFeedback(null);
-  }, [group, open]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
