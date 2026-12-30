@@ -202,3 +202,78 @@ describe("runMultipartUpload", () => {
     });
   });
 });
+
+test("large uploads checkpoint in bounded batches", async () => {
+  const storage = require("@react-native-async-storage/async-storage").default;
+  storage.setItem.mockClear();
+  mockStore.clear();
+  const api = makeApi();
+  api.initiate.mockResolvedValue({
+    upload_id: "bench",
+    s3_key: "key",
+    part_urls: Array.from({ length: 1000 }, (_, i) => ({ part_number: i + 1, url: String(i + 1) })),
+  });
+  api.putPart.mockImplementation(async (url) => `etag-${url}`);
+  api.complete.mockResolvedValue({ s3_key: "key" });
+  const start = performance.now();
+  await runMultipartUpload({
+    localUri: "file:///a",
+    totalSize: 1000,
+    chunkSize: 1,
+    contentType: "audio/mp4",
+    api,
+    onProgress: () => {},
+  });
+  const elapsed = performance.now() - start;
+  console.log(
+    `BENCH 1000 parts: ${storage.setItem.mock.calls.length} writes, ${elapsed.toFixed(2)} ms`,
+  );
+  expect(api.putPart).toHaveBeenCalledTimes(1000);
+  expect(storage.setItem.mock.calls.length).toBeLessThanOrEqual(64);
+});
+
+test("flushes pending successes on failure and resumes without losing progress", async () => {
+  mockStore.clear();
+  const api = makeApi();
+  api.initiate.mockResolvedValue({
+    upload_id: "resume-large",
+    s3_key: "key",
+    part_urls: Array.from({ length: 70 }, (_, i) => ({ part_number: i + 1, url: String(i + 1) })),
+  });
+  api.putPart.mockImplementation(async (url) => {
+    if (url === "20") throw new Error("offline");
+    return `etag-${url}`;
+  });
+  const opts = {
+    localUri: "file:///a",
+    totalSize: 70,
+    chunkSize: 1,
+    contentType: "audio/mp4",
+    api,
+    onProgress: jest.fn(),
+    maxRetries: 1,
+  };
+  const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await expect(runMultipartUpload(opts)).rejects.toThrow("part 20 failed");
+    expect(JSON.parse(mockStore.get("@zabt/upload/resume-large")!).completed).toHaveLength(19);
+    api.putPart.mockClear();
+    api.putPart.mockImplementation(async (url) => `etag-${url}`);
+    api.complete.mockImplementationOnce(async () => {
+      expect(JSON.parse(mockStore.get("@zabt/upload/resume-large")!).completed).toHaveLength(70);
+      throw new Error("complete failed");
+    });
+    await expect(runMultipartUpload(opts)).rejects.toThrow("complete failed");
+    expect(opts.onProgress).toHaveBeenCalledWith(19 / 70);
+    expect(api.putPart).toHaveBeenCalledTimes(51);
+    expect(JSON.parse(mockStore.get("@zabt/upload/resume-large")!).completed).toHaveLength(70);
+    api.putPart.mockClear();
+    api.complete.mockResolvedValue({ s3_key: "key" });
+    await runMultipartUpload(opts);
+    expect(api.putPart).not.toHaveBeenCalled();
+    expect(api.complete.mock.calls[1][0].parts).toHaveLength(70);
+    expect(mockStore.has("@zabt/upload/resume-large")).toBe(false);
+  } finally {
+    warn.mockRestore();
+  }
+});

@@ -44,20 +44,16 @@ export function TemplateSelector({
 }: TemplateSelectorProps) {
   const router = useRouter();
   const [templates, setTemplates] = useState<SummaryTemplate[]>([]);
-  const [loadingTemplates, setLoadingTemplates] = useState(false);
-  const [templatesFetched, setTemplatesFetched] = useState(false);
+  const [loadingTemplates, setLoadingTemplates] = useState(true);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [pendingTemplate, setPendingTemplate] = useState<SummaryTemplate | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (templatesFetched) return;
-    setLoadingTemplates(true);
-    setTemplatesFetched(true);
     getTemplates()
       .then(setTemplates)
       .finally(() => setLoadingTemplates(false));
-  }, [templatesFetched]);
+  }, []);
 
   const handleTemplateSelect = (tmpl: SummaryTemplate) => {
     if (tmpl.id === currentTemplateId) return;
