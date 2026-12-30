@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from uuid import UUID
 import sys
 import types
 
@@ -63,7 +64,10 @@ class FakeSession:
         if getattr(obj, "id", None) is None:
             self.add(obj)
 
-    def get(self, model, object_id):
+    def flush(self):
+        pass
+
+    def get(self, model, object_id, **kwargs):
         if model is BotJob:
             return FakeSession.jobs.get(object_id)
         if model is CalendarEvent:
@@ -71,6 +75,24 @@ class FakeSession:
         return None
 
     def exec(self, _query):
+        from sqlalchemy.sql.dml import Update
+        if isinstance(_query, Update):
+            values = {key.key: value.value for key, value in _query._values.items()}
+            if _query.table.name == CalendarEvent.__tablename__:
+                obj = next(iter(FakeSession.events.values()))
+                if values.get("bot_status") == BotStatus.SCHEDULED and obj.bot_status != BotStatus.IDLE:
+                    return types.SimpleNamespace(rowcount=0)
+            else:
+                ident = _query._where_criteria[0].right.value
+                obj = FakeSession.jobs[ident]
+                terminal = values.get("status") in (BotJobStatus.FAILED, BotJobStatus.COMPLETED) and "attendees" in values
+                if terminal and obj.status in (BotJobStatus.COMPLETED, BotJobStatus.FAILED):
+                    return types.SimpleNamespace(rowcount=0)
+                if not terminal and "status" in values and obj.status != BotJobStatus.QUEUED:
+                    return types.SimpleNamespace(rowcount=0)
+            for key, value in values.items():
+                setattr(obj, key, value)
+            return types.SimpleNamespace(rowcount=1)
         jobs = sorted(FakeSession.jobs.values(), key=lambda job: job.created_at, reverse=True)
         return FakeResult(jobs)
 
@@ -148,6 +170,8 @@ async def test_dispatch_success_creates_job_posts_to_worker_and_schedules_event(
     assert job.status == BotJobStatus.JOINING
     assert job.worker_instance_id == "worker-1"
     assert event.bot_status == BotStatus.SCHEDULED
+    dispatch_id = FakeAsyncClient.calls[0][1]["dispatch_id"]
+    assert UUID(dispatch_id).version == 4
     assert FakeAsyncClient.calls == [
         (
             "http://worker/jobs",
@@ -155,6 +179,7 @@ async def test_dispatch_success_creates_job_posts_to_worker_and_schedules_event(
                 "join_url": event.join_url,
                 "event_id": event.id,
                 "bot_job_id": job.id,
+                "dispatch_id": dispatch_id,
                 "callback_url": "http://api:8000/api/v1/integrations/bot-callback",
             },
             {"timeout": 30.0},
@@ -175,9 +200,9 @@ async def test_dispatch_worker_failure_marks_job_failed_and_resets_event_to_idle
     service = BotOrchestrationService()
     service.bot_worker_url = "http://worker"
     event = _event()
-    FakeAsyncClient.response = FakeResponse(error=RuntimeError("worker down"))
+    FakeAsyncClient.response = FakeResponse(error=module.httpx.ConnectError("worker down"))
 
-    with pytest.raises(RuntimeError, match="worker down"):
+    with pytest.raises(module.httpx.ConnectError, match="worker down"):
         await service.dispatch_bot(event)
 
     job = next(iter(FakeSession.jobs.values()))
@@ -195,7 +220,7 @@ def test_callback_handles_missing_identifier_and_missing_job_without_changes():
     assert FakeSession.jobs == {}
 
 
-def test_callback_updates_job_by_job_id_for_success_and_failure_by_event_id():
+def test_older_failure_does_not_reopen_a_completed_event():
     event = _event()
     old_job = BotJob(id=1, calendar_event_id=event.id, join_url=event.join_url, status=BotJobStatus.RECORDING)
     new_job = BotJob(id=2, calendar_event_id=event.id, join_url=event.join_url, status=BotJobStatus.RECORDING)
@@ -216,12 +241,23 @@ def test_callback_updates_job_by_job_id_for_success_and_failure_by_event_id():
     assert event.bot_status == BotStatus.COMPLETED
 
     BotOrchestrationService().handle_callback(
-        {"event_id": event.id, "status": "failed", "error_message": "bot rejected"}
+        {"bot_job_id": 1, "status": "failed", "error_message": "bot rejected"}
     )
 
     failed_jobs = [job for job in FakeSession.jobs.values() if job.status == BotJobStatus.FAILED]
     assert len(failed_jobs) == 1
     assert failed_jobs[0].error_message == "bot rejected"
+    assert event.bot_status == BotStatus.COMPLETED
+
+
+def test_legacy_callback_with_event_id_can_report_failure():
+    event = _event(bot_status=BotStatus.SCHEDULED)
+    job = BotJob(id=1, calendar_event_id=event.id, join_url=event.join_url, status=BotJobStatus.JOINING)
+    FakeSession.jobs = {1: job}
+    BotOrchestrationService().handle_callback(
+        {"event_id": event.id, "status": "failed", "error_message": "bot rejected"}
+    )
+    assert job.status == BotJobStatus.FAILED
     assert event.bot_status == BotStatus.IDLE
 
 

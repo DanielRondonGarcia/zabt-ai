@@ -1606,7 +1606,7 @@ services:
   # Enable the profile and VISION_ENABLED explicitly; the default remains disabled.
   # Vector store for local embeddings. Enabled for local, CPU, and local Actsis modes.
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant@sha256:12364fe851b9f17356fc88189fc06d1b521262e04659ec7345975b00c9246a10
     restart: unless-stopped
     mem_limit: ${ZABT_MEMORY_LIMIT_QDRANT:-512m}
     profiles: [local, cpu, local-actsis]

@@ -9,6 +9,7 @@ import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import or_, update
 from sqlmodel import Session, select
 
 from app.db.engine import engine
@@ -18,6 +19,7 @@ from app.models import MCPToken, User
 MCP_TOKEN_PREFIX = "zabt_mcp_"
 MCP_TOKEN_MIN_EXPIRY_DAYS = 1
 MCP_TOKEN_MAX_EXPIRY_DAYS = 365
+MCP_TOKEN_LAST_USE_INTERVAL = timedelta(seconds=60)
 
 
 def _utc_now() -> datetime:
@@ -129,7 +131,9 @@ class MCPTokenService:
             return True
 
     def resolve(self, raw_token: str, owner_id: int | None = None) -> MCPToken | None:
-        """Resolve a valid bearer token and update its last-use timestamp.
+        """Resolve a valid bearer token and update last use at most once per 60 seconds.
+
+        Last-use telemetry is approximate; authentication is checked on every call.
 
         ``owner_id`` is an optional defense-in-depth filter for owner-scoped
         callers. The MCP verifier intentionally leaves it unset and derives the
@@ -159,10 +163,22 @@ class MCPTokenService:
             if not hmac.compare_digest(token.token_hash, token_hash):
                 return None
 
-            token.last_used_at = _utc_now()
-            session.add(token)
-            session.commit()
-            session.refresh(token)
+            now = _as_utc(_utc_now()).replace(tzinfo=None)
+            cutoff = now - MCP_TOKEN_LAST_USE_INTERVAL
+            if token.last_used_at is None or _as_utc(token.last_used_at) <= _as_utc(cutoff):
+                # The condition is evaluated by the database so concurrent
+                # resolves cannot both overwrite the same telemetry interval.
+                session.execute(
+                    update(MCPToken)
+                    .where(
+                        MCPToken.id == token.id,
+                        or_(MCPToken.last_used_at.is_(None), MCPToken.last_used_at <= cutoff),
+                    )
+                    .values(last_used_at=now)
+                    .execution_options(synchronize_session=False)
+                )
+                session.commit()
+                session.refresh(token)
             return token
 
     # Descriptive aliases keep the repository easy to discover at call sites.

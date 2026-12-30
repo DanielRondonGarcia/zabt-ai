@@ -84,7 +84,8 @@ export async function runMultipartUpload(
     total_parts: plan.length,
   });
 
-  const queue = new RetryQueue(uploadId);
+  // Large uploads checkpoint every 16 successes: at most 15 parts need replay.
+  const queue = new RetryQueue(uploadId, plan.length >= 64 ? 16 : 1);
   await queue.load();
 
   const urlMap = new Map<number, string>();
@@ -92,59 +93,66 @@ export async function runMultipartUpload(
 
   // Resume: count bytes already uploaded so progress doesn't start at 0.
   let completedBytes = 0;
+  const chunksByNumber = new Map(plan.map((chunk) => [chunk.partNumber, chunk]));
   const existing = queue.getCompletedParts();
   existing.forEach((p) => {
-    const chunk = plan.find((c) => c.partNumber === p.partNumber);
+    const chunk = chunksByNumber.get(p.partNumber);
     if (chunk) completedBytes += chunk.size;
   });
   onProgress(completedBytes / totalSize);
 
-  for (const chunk of plan) {
-    if (!queue.shouldAttempt(chunk.partNumber)) continue;
+  try {
+    for (const chunk of plan) {
+      if (!queue.shouldAttempt(chunk.partNumber)) continue;
 
-    let attempts = 0;
-    let etag: string | null = null;
-    let lastErr: unknown = null;
-    while (attempts < maxRetries && etag === null) {
-      attempts++;
-      try {
-        let url = urlMap.get(chunk.partNumber);
-        if (!url) {
-          url = await api.refreshPartUrl({
-            s3_key: s3Key,
-            upload_id: uploadId,
-            part_number: chunk.partNumber,
-          });
-          urlMap.set(chunk.partNumber, url);
+      let attempts = 0;
+      let etag: string | null = null;
+      let lastErr: unknown = null;
+      while (attempts < maxRetries && etag === null) {
+        attempts++;
+        try {
+          let url = urlMap.get(chunk.partNumber);
+          if (!url) {
+            url = await api.refreshPartUrl({
+              s3_key: s3Key,
+              upload_id: uploadId,
+              part_number: chunk.partNumber,
+            });
+            urlMap.set(chunk.partNumber, url);
+          }
+          etag = await api.putPart(url, localUri, chunk.offset, chunk.size);
+        } catch (err) {
+          lastErr = err;
+          console.warn(`[upload] part ${chunk.partNumber} attempt ${attempts} failed:`, err);
+          if (attempts >= maxRetries) {
+            const detail = err instanceof Error ? err.message : String(err);
+            throw new Error(
+              `part ${chunk.partNumber} failed after ${attempts} attempts: ${detail}`
+            );
+          }
+          const backoffMs = Math.min(30_000, 500 * 2 ** (attempts - 1));
+          await new Promise((r) => setTimeout(r, backoffMs));
         }
-        etag = await api.putPart(url, localUri, chunk.offset, chunk.size);
-      } catch (err) {
-        lastErr = err;
-        console.warn(`[upload] part ${chunk.partNumber} attempt ${attempts} failed:`, err);
-        if (attempts >= maxRetries) {
-          const detail = err instanceof Error ? err.message : String(err);
-          throw new Error(
-            `part ${chunk.partNumber} failed after ${attempts} attempts: ${detail}`
-          );
-        }
-        const backoffMs = Math.min(30_000, 500 * 2 ** (attempts - 1));
-        await new Promise((r) => setTimeout(r, backoffMs));
       }
+      void lastErr;
+
+      await queue.recordSuccess(chunk.partNumber, etag!);
+      completedBytes += chunk.size;
+      onProgress(completedBytes / totalSize);
     }
-    void lastErr;
 
-    await queue.recordSuccess(chunk.partNumber, etag!);
-    completedBytes += chunk.size;
-    onProgress(completedBytes / totalSize);
+    await queue.flush();
+    const completed = queue.getCompletedParts();
+    const response = await api.complete({
+      s3_key: s3Key,
+      upload_id: uploadId,
+      parts: completed.map((p) => ({ part_number: p.partNumber, etag: p.etag })),
+    });
+    await queue.clear();
+
+    return { s3Key: response.s3_key };
+  } catch (error) {
+    await queue.flush();
+    throw error;
   }
-
-  const completed = queue.getCompletedParts();
-  const response = await api.complete({
-    s3_key: s3Key,
-    upload_id: uploadId,
-    parts: completed.map((p) => ({ part_number: p.partNumber, etag: p.etag })),
-  });
-  await queue.clear();
-
-  return { s3Key: response.s3_key };
 }

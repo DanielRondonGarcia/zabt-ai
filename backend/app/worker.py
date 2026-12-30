@@ -1868,17 +1868,47 @@ def dispatch_meeting_bots() -> None:
         len(event_ids), window_start.isoformat(), window_end.isoformat(),
     )
 
+    # Launch eligible meetings before bounded reconciliation, with no session
+    # held across worker HTTP requests.
     for event_id in event_ids:
         try:
-            # Re-load event inside dispatch_bot's own session
             with Session(engine) as session:
                 event = session.get(CalendarEvent, event_id)
                 if event:
-                    asyncio.run(bot_orchestration_service.dispatch_bot(event))
+                    session.expunge(event)
+            if event:
+                asyncio.run(bot_orchestration_service.dispatch_bot(event))
         except Exception:
-            logger.exception(
-                "dispatch_meeting_bots: failed for event %s", event_id
+            logger.exception("dispatch_meeting_bots: failed for event %s", event_id)
+
+    from app.models.bot_job import BotJob, BotJobStatus
+
+    with Session(engine) as session:
+        uncertain_ids = session.exec(
+            select(BotJob.id)
+            .join(CalendarEvent, BotJob.calendar_event_id == CalendarEvent.id)
+            .where(
+                BotJob.status == BotJobStatus.QUEUED,
+                CalendarEvent.bot_status == BotStatus.SCHEDULED,
+                BotJob.updated_at <= now - timedelta(minutes=1),
             )
+            .order_by(BotJob.updated_at, BotJob.id)
+            .limit(10)
+        ).all()
+    for job_id in uncertain_ids:
+        try:
+            with Session(engine) as session:
+                job = session.get(BotJob, job_id)
+                if not job or job.status != BotJobStatus.QUEUED:
+                    continue
+                job.updated_at = datetime.utcnow()
+                session.add(job)
+                session.commit()
+            asyncio.run(
+                asyncio.wait_for(bot_orchestration_service.reconcile_dispatch(job_id), timeout=3)
+            )
+        except Exception:
+            logger.exception("dispatch_meeting_bots: reconciliation failed for job %s", job_id)
 
 
 @celery_app.task(name="cleanup_abandoned_uploads", ignore_result=True)
