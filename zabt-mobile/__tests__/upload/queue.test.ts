@@ -81,3 +81,19 @@ describe("RetryQueue", () => {
     expect(q.getCompletedParts().map((p) => p.partNumber)).toEqual([1, 2, 3]);
   });
 });
+
+test("batched queue persists sorted checkpoints and bounds interruption replay", async () => {
+  mockStore.clear();
+  const q = new RetryQueue("batch", 4);
+  await q.load();
+  for (const n of [3, 1, 4, 2, 6, 5]) await q.recordSuccess(n, `e${n}`);
+  await q.recordSuccess(3, "duplicate");
+  const resumed = new RetryQueue("batch");
+  await resumed.load();
+  expect(resumed.getCompletedParts().map((p) => p.partNumber)).toEqual([1, 2, 3, 4]);
+  expect(resumed.shouldAttempt(5)).toBe(true);
+  await q.flush();
+  await resumed.load();
+  expect(resumed.getCompletedParts().map((p) => p.partNumber)).toEqual([1, 2, 3, 4, 5, 6]);
+  expect(resumed.getCompletedParts()[2].etag).toBe("e3");
+});

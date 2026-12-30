@@ -15,7 +15,7 @@ import { usePostHog } from "posthog-js/react";
 import { getMeeting } from "@/app/lib/api";
 import { getUserStage, type UserStage } from "@/app/lib/stage-utils";
 
-// ── Types ────────────────────────────────────────────────────────────────────
+// â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export interface QueueItem {
   id: string;
@@ -34,7 +34,7 @@ interface QueueState {
   isVisible: boolean;
 }
 
-// ── Actions ──────────────────────────────────────────────────────────────────
+// â”€â”€ Actions â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 type QueueAction =
   | { type: "ADD_ITEM"; payload: { meetingId: number; displayName: string; sourceType: "upload" | "youtube" } }
@@ -85,7 +85,7 @@ function queueReducer(state: QueueState, action: QueueAction): QueueState {
   }
 }
 
-// ── Context ──────────────────────────────────────────────────────────────────
+// â”€â”€ Context â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 interface ProcessingQueueContextValue {
   items: QueueItem[];
@@ -104,10 +104,85 @@ export function useProcessingQueue() {
   return ctx;
 }
 
-// ── Provider ─────────────────────────────────────────────────────────────────
+// â”€â”€ Provider â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const POLL_INTERVAL = 3000;
 const AUTO_HIDE_DELAY = 10000;
+const MAX_POLL_BACKOFF = 30000;
+
+type PollEntry = {
+  item: QueueItem | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  inFlight: boolean;
+  version: number;
+  failures: number;
+};
+
+function createQueuePoller(onMeeting: (item: QueueItem, meeting: Awaited<ReturnType<typeof getMeeting>>) => boolean) {
+  const entries = new Map<number, PollEntry>();
+
+  function schedule(entry: PollEntry, delay: number) {
+    entry.timer = setTimeout(async () => {
+      entry.timer = null;
+      const item = entry.item;
+      if (!item) return;
+      const version = entry.version;
+      entry.inFlight = true;
+      let delay = POLL_INTERVAL;
+      try {
+        const meeting = await getMeeting(item.meetingId);
+        if (entry.item && entry.version === version) {
+          entry.failures = 0;
+          if (onMeeting(item, meeting)) entry.item = null;
+        }
+      } catch {
+        if (entry.item && entry.version === version) {
+          entry.failures++;
+          delay = Math.min(MAX_POLL_BACKOFF, POLL_INTERVAL * 2 ** Math.min(entry.failures, 4));
+        }
+      } finally {
+        entry.inFlight = false;
+        if (entry.item) schedule(entry, delay);
+        else entries.delete(item.meetingId);
+      }
+    }, delay);
+  }
+
+  function deactivate(entry: PollEntry) {
+    entry.item = null;
+    entry.version++;
+    entry.failures = 0;
+    if (entry.timer !== null) clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+
+  return {
+    sync(items: QueueItem[]) {
+      const active = new Map(items.filter((item) => item.status === "processing").map((item) => [item.meetingId, item]));
+      for (const [id, entry] of entries) {
+        const item = active.get(id);
+        if (!item) {
+          deactivate(entry);
+          if (!entry.inFlight) entries.delete(id);
+        } else {
+          entry.item = item;
+          active.delete(id);
+        }
+      }
+      for (const [id, item] of active) {
+        const entry: PollEntry = { item, timer: null, inFlight: false, version: 0, failures: 0 };
+        entries.set(id, entry);
+        schedule(entry, POLL_INTERVAL);
+      }
+    },
+    clear() {
+      for (const [id, entry] of entries) {
+        deactivate(entry);
+        if (!entry.inFlight) entries.delete(id);
+      }
+    },
+  };
+}
 
 export function ProcessingQueueProvider({ children }: { children: ReactNode }) {
   const posthog = usePostHog();
@@ -117,75 +192,47 @@ export function ProcessingQueueProvider({ children }: { children: ReactNode }) {
     isVisible: false,
   });
 
-  const pollTimers = useRef<Map<number, ReturnType<typeof setInterval>>>(new Map());
   const autoHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Poll active items for stage updates
+  const posthogRef = useRef(posthog);
+  useEffect(() => { posthogRef.current = posthog; }, [posthog]);
+  const pollerRef = useRef<ReturnType<typeof createQueuePoller> | null>(null);
   useEffect(() => {
-    const activeItems = state.items.filter((i) => i.status === "processing");
-
-    for (const item of activeItems) {
-      if (pollTimers.current.has(item.meetingId)) continue;
-
-      const timer = setInterval(async () => {
-        try {
-          const meeting = await getMeeting(item.meetingId);
-          const stage = getUserStage(meeting);
-          const isFailed = stage === "failed";
-          const isDone = stage === "done";
-          const isCancelled = stage === "cancelled";
-          const isTerminal = isFailed || isDone || isCancelled;
-
-          dispatch({
-            type: "UPDATE_STAGE",
-            payload: {
-              meetingId: item.meetingId,
-              stage,
-              status: isFailed ? "failed" : isDone ? "done" : isCancelled ? "cancelled" : "processing",
-              errorMessage: isFailed ? (meeting.sub_status || "Processing failed") : null,
-            },
-          });
-
-          if (isDone) {
-            const duration = Math.round((Date.now() - item.addedAt) / 1000);
-            posthog?.capture("processing_queue_item_completed", {
-              source_type: item.sourceType,
-              duration_seconds: duration,
-            });
-            window.dispatchEvent(new Event("meeting-processing-complete"));
-          }
-          if (isFailed) {
-            posthog?.capture("processing_queue_item_failed", {
-              source_type: item.sourceType,
-              error: meeting.sub_status || "Processing failed",
-            });
-          }
-          if (isTerminal) {
-            clearInterval(pollTimers.current.get(item.meetingId));
-            pollTimers.current.delete(item.meetingId);
-          }
-        } catch {
-          // Silently ignore poll errors
-        }
-      }, POLL_INTERVAL);
-
-      pollTimers.current.set(item.meetingId, timer);
-    }
-
-    // Clean up timers for items no longer processing
-    for (const [meetingId, timer] of pollTimers.current) {
-      const item = state.items.find((i) => i.meetingId === meetingId);
-      if (!item || item.status !== "processing") {
-        clearInterval(timer);
-        pollTimers.current.delete(meetingId);
+    if (!pollerRef.current) pollerRef.current = createQueuePoller((item, meeting) => {
+      const stage = getUserStage(meeting);
+      const isFailed = stage === "failed";
+      const isDone = stage === "done";
+      const isCancelled = stage === "cancelled";
+      dispatch({
+        type: "UPDATE_STAGE",
+        payload: {
+          meetingId: item.meetingId,
+          stage,
+          status: isFailed ? "failed" : isDone ? "done" : isCancelled ? "cancelled" : "processing",
+          errorMessage: isFailed ? (meeting.sub_status || "Processing failed") : null,
+        },
+      });
+      if (isDone) {
+        posthogRef.current?.capture("processing_queue_item_completed", {
+          source_type: item.sourceType,
+          duration_seconds: Math.round((Date.now() - item.addedAt) / 1000),
+        });
+        window.dispatchEvent(new Event("meeting-processing-complete"));
       }
-    }
+      if (isFailed) {
+        posthogRef.current?.capture("processing_queue_item_failed", {
+          source_type: item.sourceType,
+          error: meeting.sub_status || "Processing failed",
+        });
+      }
+      return isFailed || isDone || isCancelled;
+    });
+    return () => { pollerRef.current?.clear(); };
+  }, []);
 
-    return () => {
-      for (const timer of pollTimers.current.values()) clearInterval(timer);
-      pollTimers.current.clear();
-    };
+  useEffect(() => {
+    pollerRef.current?.sync(state.items);
   }, [state.items]);
+
 
   // Auto-hide 10s after all items reach terminal state
   useEffect(() => {
@@ -227,6 +274,7 @@ export function ProcessingQueueProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearQueue = useCallback(() => {
+    pollerRef.current?.clear();
     dispatch({ type: "CLEAR" });
   }, []);
 
