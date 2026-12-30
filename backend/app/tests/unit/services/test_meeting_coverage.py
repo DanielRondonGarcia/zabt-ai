@@ -29,6 +29,10 @@ class FakeExecResult:
     def first(self):
         return self.rows[0] if self.rows else None
 
+    def one(self):
+        assert len(self.rows) == 1
+        return self.rows[0]
+
 
 class MeetingStore:
     def __init__(self):
@@ -1003,10 +1007,8 @@ def test_restore_summary_missing_and_no_original_return_none(service: MeetingSer
 
 def test_create_and_count_active_youtube(service: MeetingService, store: MeetingStore) -> None:
     meeting = service.create_from_youtube("https://youtu.be/abc", owner_id=4)
-    store.exec_queue.append([
-        meeting,
-        store.add_meeting(title="Other", owner_id=4, source_type="youtube", status="processing"),
-    ])
+    store.add_meeting(title="Other", owner_id=4, source_type="youtube", status="processing")
+    store.exec_queue.append([2])
 
     assert meeting.title == "YouTube Video"
     assert meeting.source_type == "youtube"
