@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Afeef Janjua
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 
 type MermaidApi = typeof import("mermaid").default;
@@ -52,9 +52,18 @@ interface MermaidDiagramProps {
 export function MermaidDiagram({ code }: MermaidDiagramProps) {
   const descriptionId = useId();
   const [result, setResult] = useState<RenderState | null>(null);
+  // Instance-local entries retain Mermaid-generated IDs without sharing them across diagrams.
+  const cache = useRef(new Map<string, string>());
 
   useEffect(() => {
     let active = true;
+    const cached = cache.current.get(code);
+    if (cached !== undefined) {
+      cache.current.delete(code);
+      cache.current.set(code, cached);
+      setResult({ status: "ready", svg: cached, source: code });
+      return () => { active = false; };
+    }
     // Mermaid uses the id as a DOM id and CSS selector: one unique id per render attempt so a
     // Strict Mode double-invocation or a fast re-render never clobbers another attempt's output.
     renderAttempt += 1;
@@ -63,7 +72,11 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
     loadMermaid()
       .then((mermaid) => mermaid.render(diagramId, code.trim()))
       .then(({ svg }) => {
-        if (active) setResult({ status: "ready", svg, source: code });
+        if (active) {
+          cache.current.set(code, svg);
+          if (cache.current.size > 4) cache.current.delete(cache.current.keys().next().value!);
+          setResult({ status: "ready", svg, source: code });
+        }
       })
       .catch((error: unknown) => {
         if (!active) return;
