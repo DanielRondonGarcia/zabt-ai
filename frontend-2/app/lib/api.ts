@@ -811,11 +811,14 @@ export const getMeetings = async (
   skip = 0,
   limit = 20,
   groupId?: number,
+  options: { q?: string; signal?: AbortSignal } = {},
 ): Promise<Meeting[]> => {
   const res = await apiClient.get<Meeting[]>("/meetings/", {
+    signal: options.signal,
     params: {
       skip,
       limit,
+      ...(options.q ? { q: options.q } : {}),
       ...(groupId !== undefined ? { group_id: groupId } : {}),
     },
   });
