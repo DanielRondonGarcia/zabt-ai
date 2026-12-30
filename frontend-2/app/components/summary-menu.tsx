@@ -37,14 +37,7 @@ export function SummaryMenu({
   const [pendingTemplate, setPendingTemplate] = useState<SummaryTemplate | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setLoadingTemplates(true);
-    getTemplates()
-      .then(setTemplates)
-      .finally(() => setLoadingTemplates(false));
-  }, [open]);
+  const templateRequest = useRef(0);
 
   useEffect(() => {
     if (!open) return;
@@ -95,7 +88,17 @@ export function SummaryMenu({
   return (
     <div ref={dropdownRef} className="relative">
       <button
-        onClick={() => !disabled && setOpen((v) => !v)}
+        onClick={() => {
+          if (disabled) return;
+          if (!open) {
+            const request = ++templateRequest.current;
+            setLoadingTemplates(true);
+            getTemplates()
+              .then((items) => { if (request === templateRequest.current) setTemplates(items); })
+              .finally(() => { if (request === templateRequest.current) setLoadingTemplates(false); });
+          }
+          setOpen(!open);
+        }}
         disabled={disabled}
         className="flex items-center gap-1 text-sm font-medium text-stone-500 hover:text-stone-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
       >

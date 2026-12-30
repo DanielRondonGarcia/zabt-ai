@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 ﻿const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -211,6 +212,76 @@ function harness(latency = 7000) {
   };
 }
 
+test("slow requests never overlap and unrelated queue renders do not restart polling", async () => {
+  const h = harness();
+  try {
+    h.context.addItem(1, "one", "upload");
+    await h.flush();
+    await h.clock.advance(24000);
+    console.log("slow polling metrics:", JSON.stringify(h.metrics()));
+    assert.equal(h.metrics().maxInFlight, 1);
+    assert.equal(h.metrics().requests, 3);
+  } finally {
+    h.unmount();
+    h.restore();
+  }
+});
+
+test("error backoff doubles to a cap and resets after success", async () => {
+  const h = harness(0);
+  try {
+    h.responses.push(...Array.from({ length: 5 }, () => new Error("network")), { stage: "processing" });
+    h.context.addItem(1, "one", "upload");
+    await h.flush();
+    await h.clock.advance(108000);
+    assert.deepEqual(h.requestTimes.slice(0, 7), [3000, 9000, 21000, 45000, 75000, 105000, 108000]);
+  } finally {
+    h.unmount();
+    h.restore();
+  }
+});
+
+test("terminal updates emit completion analytics and events once", async () => {
+  const h = harness(7000);
+  try {
+    h.responses.push({ stage: "done" });
+    h.context.addItem(1, "one", "youtube");
+    await h.flush();
+    await h.clock.advance(24000);
+    assert.equal(h.context.items[0].status, "done");
+    assert.equal(h.captures.filter(([name]) => name === "processing_queue_item_completed").length, 1);
+    assert.deepEqual(h.events, ["meeting-processing-complete"]);
+    assert.equal(h.metrics().requests, 1);
+    await h.clock.advance(10000);
+    assert.equal(h.context.isVisible, false);
+  } finally {
+    h.unmount();
+    h.restore();
+  }
+});
+
+test("clearing and re-adding an in-flight meeting ignores stale completion", async () => {
+  const h = harness(7000);
+  try {
+    h.responses.push({ stage: "done" }, { stage: "processing" });
+    h.context.addItem(1, "old", "upload");
+    await h.flush();
+    await h.clock.advance(3000);
+    h.context.clearQueue();
+    await h.flush();
+    h.context.addItem(1, "new", "upload");
+    await h.flush();
+    await h.clock.advance(17000);
+    assert.equal(h.context.items[0].status, "processing");
+    assert.equal(h.context.items[0].displayName, "new");
+    assert.equal(h.captures.filter(([name]) => name === "processing_queue_item_completed").length, 0);
+    assert.equal(h.metrics().maxInFlight, 1);
+  } finally {
+    h.unmount();
+    h.restore();
+  }
+});
+
 test("failed and cancelled meetings stop polling with prior terminal behavior", async () => {
   for (const stage of ["failed", "cancelled"]) {
     const h = harness(0);
@@ -230,5 +301,56 @@ test("failed and cancelled meetings stop polling with prior terminal behavior", 
       h.unmount();
       h.restore();
     }
+  }
+});
+
+test("unmount invalidates a pending response without emitting events", async () => {
+  const h = harness(7000);
+  try {
+    h.responses.push({ stage: "done" });
+    h.context.addItem(1, "one", "upload");
+    await h.flush();
+    await h.clock.advance(3000);
+    h.unmount();
+    await h.clock.advance(20000);
+    assert.equal(h.metrics().requests, 1);
+    assert.equal(h.captures.filter(([name]) => name === "processing_queue_item_completed").length, 0);
+    assert.deepEqual(h.events, []);
+  } finally {
+    h.restore();
+  }
+});
+
+test("adding a second meeting does not restart the first timer", async () => {
+  const h = harness(0);
+  try {
+    h.context.addItem(1, "one", "upload");
+    await h.flush();
+    await h.clock.advance(1000);
+    h.context.addItem(2, "two", "upload");
+    await h.flush();
+    await h.clock.advance(3000);
+    assert.deepEqual(h.requestTimes, [3000, 4000]);
+  } finally {
+    h.unmount();
+    h.restore();
+  }
+});
+
+test("effect replay retains the in-flight guard and ignores stale completion", async () => {
+  const h = harness(7000);
+  try {
+    h.responses.push({ stage: "done" }, { stage: "processing" });
+    h.context.addItem(1, "one", "upload");
+    await h.flush();
+    await h.clock.advance(3000);
+    h.replayEffects();
+    await h.clock.advance(17000);
+    assert.equal(h.context.items[0].status, "processing");
+    assert.equal(h.metrics().maxInFlight, 1);
+    assert.equal(h.events.length, 0);
+  } finally {
+    h.unmount();
+    h.restore();
   }
 });

@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Afeef Janjua
 "use client";
 
-import { useState, useEffect, useRef, use } from "react";
+import { useState, useEffect, useRef, useCallback, use } from "react";
 import { useRouter } from "next/navigation";
 import { usePostHog } from "posthog-js/react";
 import { assignMeetingGroup, cancelMeetingProcessingRun, fetchCurrentUser, getGroups, getMeeting, getMeetingProcessingAudit, updateMeetingSummary, restoreMeetingSummary, Meeting, updateMeetingType, reExtractIntelligence, listLanguages, reprocessMeeting, reindexMeeting, resummarizeMeeting, type GroupSummary, type LanguageEntry } from "@/app/lib/api";
@@ -24,6 +24,7 @@ import { ShareEmailDialog } from "@/app/components/share-email-dialog";
 import { ActionItemsList } from "@/app/components/action-items-list";
 import { KeyQuestionsList } from "@/app/components/key-questions-list";
 import { ChaptersList } from "@/app/components/chapters-list";
+import { createMeetingPoller } from "@/app/lib/meeting-poller";
 import { StructuredOutputRenderer } from "@/app/components/structured-output-renderer";
 import { MeetingTypeSelector } from "@/app/components/meeting-type-selector";
 import { MeetingGroupSelector } from "@/app/components/meeting-group-selector";
@@ -203,9 +204,6 @@ export default function MeetingDetailPage({
       && meeting.segments?.length
       && (meeting.audio_url || meeting.file_path)
   );
-  const currentMeetingGroup = meeting?.group_id === null || meeting?.group_id === undefined
-    ? null
-    : groups.find((group) => group.id === meeting.group_id) ?? null;
   const canEditMeeting = meeting?.can_edit === true;
   const canShareMeeting = meeting?.can_share_email === true;
   const canReTranscribeMeeting = meeting?.can_retranscribe === true;
@@ -331,33 +329,47 @@ export default function MeetingDetailPage({
   const langDisplayName = (code: string | null | undefined) =>
     code ? langCatalog.find((e) => e.code === code)?.display_name ?? code : null;
 
-  const elapsedRef = useRef(0);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollerRef = useRef<ReturnType<typeof createMeetingPoller<Meeting>> | null>(null);
+  const auditGeneration = useRef(0);
+  const activeMeetingId = useRef<number | null>(null);
 
-  const refreshProcessingAudit = async (meetingId = Number(id)) => {
-    if (!Number.isFinite(meetingId)) return;
+  const refreshProcessingAudit = useCallback(async (meetingId = Number(id)) => {
+    if (!Number.isFinite(meetingId) || meetingId !== Number(id) || activeMeetingId.current !== meetingId) return;
+    const generation = ++auditGeneration.current;
     setProcessingAuditLoading(true);
     try {
       const audit = await getMeetingProcessingAudit(meetingId);
-      setProcessingAudit(audit);
+      if (auditGeneration.current === generation) setProcessingAudit(audit);
     } catch {
-      setProcessingAudit(null);
+      if (auditGeneration.current === generation) setProcessingAudit(null);
     } finally {
-      setProcessingAuditLoading(false);
+      if (auditGeneration.current === generation) setProcessingAuditLoading(false);
     }
-  };
+  }, [id]);
+
+  const startPolling = useCallback(() => pollerRef.current?.start(), []);
+  const stopPolling = useCallback(() => pollerRef.current?.stop(), []);
 
   useEffect(() => {
+    let current = true;
+    const auditRef = auditGeneration;
+    const activeRef = activeMeetingId;
+    activeRef.current = Number(id);
+    const poller = createMeetingPoller({
+      request: () => getMeeting(Number(id)),
+      onMeeting: (data) => {
+        setMeeting(data);
+        void refreshProcessingAudit(data.id);
+        return isActiveMeeting(data);
+      },
+    });
+    pollerRef.current = poller;
     const load = async () => {
       try {
-        // Here we would typically fetch the real meeting, but to fulfill T004 we can also 
-        // inject the mock data if this is the test meeting ID (123 or 999).
-        // For development, we'll try to fetch, and if it fails or if we want to force mock:
         let data: Meeting;
         try {
           data = await getMeeting(Number(id));
         } catch (e) {
-          // Fallback to mock data for Phase 1/2 UI testing if ID is 999
           if (id === "999") {
             const mockRes = await fetch("/mocks/transcript_mock.json");
             data = await mockRes.json();
@@ -365,52 +377,26 @@ export default function MeetingDetailPage({
             throw e;
           }
         }
-
+        if (!current) return;
         setMeeting(data);
         setLoading(false);
         void refreshProcessingAudit(data.id);
-        if (isActiveMeeting(data)) startPolling();
+        if (isActiveMeeting(data)) poller.start();
       } catch {
-        // Fallback for UI testing
+        if (!current) return;
         setError("Meeting not found or you don't have access to it.");
         setLoading(false);
       }
     };
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    return () => stopPolling();
-  }, [id]);
-
-  const startPolling = () => {
-    elapsedRef.current = 0;
-    intervalRef.current = setInterval(async () => {
-      elapsedRef.current += 3;
-      try {
-        const data = await getMeeting(Number(id));
-        setMeeting(data);
-        void refreshProcessingAudit(data.id);
-        if (!isActiveMeeting(data)) stopPolling();
-        else if (elapsedRef.current >= 30 && intervalRef.current) {
-          clearInterval(intervalRef.current);
-          intervalRef.current = setInterval(async () => {
-            const refreshed = await getMeeting(Number(id));
-            setMeeting(refreshed);
-            void refreshProcessingAudit(refreshed.id);
-            if (!isActiveMeeting(refreshed)) stopPolling();
-          }, 10000);
-        }
-      } catch {
-        stopPolling();
-      }
-    }, 3000);
-  };
-
-  const stopPolling = () => {
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
-  };
+    void load();
+    return () => {
+      current = false;
+      auditRef.current++;
+      activeRef.current = null;
+      poller.stop();
+      if (pollerRef.current === poller) pollerRef.current = null;
+    };
+  }, [id, refreshProcessingAudit]);
 
   const getRequestErrorMessage = (err: unknown, fallback: string) => {
     if (typeof err === "object" && err !== null && "response" in err) {
@@ -1070,8 +1056,8 @@ export default function MeetingDetailPage({
               <div className="bg-white rounded-lg border border-stone-200 p-6">
                 <StructuredOutputRenderer
                   data={meeting.structured_output || null}
-                  status={(meeting.structured_output_status as any) || "pending"}
-                  layoutHint={(meeting.layout_hint as any) || "list"}
+                  status={meeting.structured_output_status || "pending"}
+                  layoutHint={meeting.layout_hint || "list"}
                   meetingType={(meeting.meeting_type as MeetingType) || "generic"}
                    onRetry={canEditMeeting ? handleRetryExtraction : undefined}
                 />

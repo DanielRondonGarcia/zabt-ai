@@ -63,17 +63,24 @@ function RoleBadge({ role }: { role: GroupMember["role"] }) {
   );
 }
 
-export function GroupMembersDialog({
+export function GroupMembersDialog(props: GroupMembersDialogProps) {
+  const [role, setRole] = useState<GroupMemberRole>("viewer");
+  if (!props.open) return null;
+  return <GroupMembersDialogContent key={props.groupId} {...props} role={role} setRole={setRole} />;
+}
+
+function GroupMembersDialogContent({
   open,
   groupId,
   groupName,
   onOpenChange,
-}: GroupMembersDialogProps) {
+  role,
+  setRole,
+}: GroupMembersDialogProps & { role: GroupMemberRole; setRole: (role: GroupMemberRole) => void }) {
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [query, setQuery] = useState("");
-  const [role, setRole] = useState<GroupMemberRole>("viewer");
   const [results, setResults] = useState<GroupUserSearchResult[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [searching, setSearching] = useState(false);
   const [sharingUserId, setSharingUserId] = useState<number | null>(null);
   const [updatingUserId, setUpdatingUserId] = useState<number | null>(null);
@@ -85,11 +92,6 @@ export function GroupMembersDialog({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    setLoading(true);
-    setError(null);
-    setStatusMessage("");
-    setQuery("");
-    setResults([]);
     listGroupMembers(groupId)
       .then((data) => {
         if (active) setMembers(data);
@@ -108,14 +110,9 @@ export function GroupMembersDialog({
   useEffect(() => {
     if (!open) return;
     const normalizedQuery = query.trim();
-    if (normalizedQuery.length < 2) {
-      setResults([]);
-      setSearching(false);
-      return;
-    }
+    if (normalizedQuery.length < 2) return;
 
     let active = true;
-    setSearching(true);
     const timeoutId = window.setTimeout(() => {
       searchGroupUsers(groupId, normalizedQuery)
         .then((data) => {
@@ -210,7 +207,10 @@ export function GroupMembersDialog({
                   type="search"
                   value={query}
                   onChange={(event) => {
-                    setQuery(event.target.value);
+                    const value = event.target.value;
+                    setQuery(value);
+                    setResults([]);
+                    setSearching(value.trim().length >= 2);
                     setError(null);
                   }}
                   placeholder="Name or email…"
