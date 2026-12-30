@@ -47,6 +47,14 @@ def _named_service_block(text: str, service: str) -> str:
     return match.group("body")
 
 
+def test_local_qdrant_matches_the_immutable_cloud_image() -> None:
+    text = _compose_text()
+    cloud = _named_service_block(text, "qdrant-cloud-actsis")
+    local = _named_service_block(text, "qdrant")
+    pinned = re.search(r"image: qdrant/qdrant@sha256:[0-9a-f]{64}\b", cloud)
+    assert pinned and pinned.group() in local
+
+
 def test_full_cloud_profile_has_published_application_services_without_builds() -> None:
     text = _compose_text()
     names = (

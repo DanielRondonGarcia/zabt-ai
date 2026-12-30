@@ -2,7 +2,8 @@
 // Copyright (C) 2025-2026 Afeef Janjua
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { AlertTriangle, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/app/components/ui/button";
@@ -22,29 +23,34 @@ function consentPath(requestId: string): string {
 }
 
 export default function McpConsentPage() {
-  const [requestId, setRequestId] = useState<string | null>(null);
+  return (
+    <Suspense fallback={<p role="status">Loading authorization details...</p>}>
+      <ConsentRoute />
+    </Suspense>
+  );
+}
+
+function ConsentRoute() {
+  const candidate = useSearchParams().get("request_id");
+  const requestId = candidate && REQUEST_ID_RE.test(candidate) ? candidate : null;
+  return <ConsentRequest key={requestId} requestId={requestId} />;
+}
+
+function ConsentRequest({ requestId }: { requestId: string | null }) {
   const [details, setDetails] = useState<McpOAuthConsentDetails | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(requestId));
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    requestId ? null : "This authorization request is missing or invalid."
+  );
   const [announcement, setAnnouncement] = useState("");
 
   useEffect(() => {
+    if (!requestId) return;
     let cancelled = false;
-    const candidate = new URLSearchParams(window.location.search).get("request_id");
-
-    if (!candidate || !REQUEST_ID_RE.test(candidate)) {
-      setError("This authorization request is missing or invalid.");
-      setLoading(false);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    setRequestId(candidate);
     void (async () => {
       try {
-        const nextDetails = await getMcpOAuthConsentDetails(candidate);
+        const nextDetails = await getMcpOAuthConsentDetails(requestId);
         if (cancelled) return;
         setDetails(nextDetails);
 
@@ -53,7 +59,7 @@ export default function McpConsentPage() {
         } catch (authError) {
           if (cancelled) return;
           if (getApiErrorStatus(authError) === 401) {
-            window.location.replace(`/login?next=${encodeURIComponent(consentPath(candidate))}`);
+            window.location.replace(`/login?next=${encodeURIComponent(consentPath(requestId))}`);
             return;
           }
           throw authError;
@@ -70,7 +76,7 @@ export default function McpConsentPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [requestId]);
 
   async function handleDecision(approved: boolean) {
     if (!requestId || !details || submitting) return;

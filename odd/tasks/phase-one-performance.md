@@ -11,18 +11,18 @@ S7 «conseigue todas las fases» phase 4 «Renderizado, caché y carga inicial»
 S8 «conseigue todas las fases» phase 4 «Renderizado, caché y carga inicial»: bounded reuse of Mermaid render work, defer optional marketing analytics. Check repeated renders and initial loading.
 S9 «conseigue todas las fases» phase 5 «CI/CD y reproducibilidad»: pin local Qdrant consistently with cloud and ensure frontend lint failures surface. Verify pinned configuration and failure propagation; these checks are not latency optimizations.
 ## Tasks
-- T1 S1 delegated, independent backend unit with benchmarks, proof: RED 3, GREEN 50 including service coverage.
-- T2 S2 delegated, independent frontend unit with benchmarks, proof: RED 4, GREEN 7 focused and 15 suite, tsc OK.
-- T3 S3 delegated, independent GPU worker and tests, proof: RED process overhead, GREEN 21 GPU-runtime tests + uv lock check.
-- T4 S4 delegated, independent dispatch and worker tests, proof: 18 backend + 2 worker passed with callback rollback and lookup UUID.
-- T5 S5 delegated, independent bearer service and tests, proof: RED 2, GREEN 23 with local origins.
-- T6 S6 delegated, independent mobile queue and tests, proof: 57 Jest plus tsc and 9 paired comparisons.
-- T7 S7 delegated, independent output rendering and tests, proof: RED 3, GREEN 6 SSR and interaction tests.
-- T8 S8 delegated, independent diagram and analytics tests, proof: 7 focused, Chromium Mermaid passed, analytics mocked, marketing types blocked by missing local @microsoft/clarity.
-- T9 S9 inline, CI, lint dependency resolution, and Compose checks, proof: ruff, Compose, 38 Node tests, web tsc, ESLint 0 errors 4 warnings, probe exit 1, npm ci offline dry run.
-- T9a S9 delegated, existing dashboard and template loading lint errors in independent UI files, proof: RED 8 lint errors, GREEN scoped lint + 2 loading tests.
-- T9b S9 delegated, meeting, upload and polling lint errors plus typed structured presentation, proof: RED 28 lint errors, GREEN scoped lint + tsc + 16 tests.
-- T2b S2 delegated, detail-page polling found during lint, proof: slow detail requests 8 to 3, peak 3 to 1, 13 checks + tsc.
+- [x] T1 S1 delegated, independent backend unit with benchmarks, proof: RED 3, GREEN 50 including service coverage. Commits: de4a71ec5.
+- [x] T2 S2 delegated, independent frontend unit with benchmarks, proof: RED 4, GREEN 7 focused and 15 suite, tsc OK. Commits: ad94e0a6f, 4e38a4c71.
+- [x] T3 S3 delegated, independent GPU worker and tests, proof: RED process overhead, GREEN 21 GPU-runtime tests + uv lock check. Commits: 5f37542c3, c823c25cf.
+- [x] T4 S4 delegated, independent dispatch and worker tests, proof: 18 backend + 2 worker passed with callback rollback and lookup UUID. Commits: cd6fed438, 919fb44a0, 634c20960, 7badf7595.
+- [x] T5 S5 delegated, independent bearer service and tests, proof: RED 2, GREEN 23 with local origins. Commits: a7572584c.
+- [x] T6 S6 delegated, independent mobile queue and tests, proof: 57 Jest plus tsc and 9 paired comparisons. Commits: 58f0cf801.
+- [x] T7 S7 delegated, independent output rendering and tests, proof: RED 3, GREEN 6 SSR and interaction tests. Commits: ad94e0a6f, 9a5e69581.
+- [x] T8 S8 delegated, independent diagram and analytics tests, proof: 7 focused, Chromium Mermaid passed, analytics mocked, marketing types blocked by missing local @microsoft/clarity. Commits: 280de7caf, be570efe9.
+- [x] T9 S9 inline, CI, lint dependency resolution, and Compose checks, proof: ruff, Compose, 38 Node tests, web tsc, ESLint 0 errors 4 warnings, probe exit 1, npm ci offline dry run. Commits: e9387fe7b, 12223fab0.
+- [x] T9a S9 delegated, existing dashboard and template loading lint errors in independent UI files, proof: RED 8 lint errors, GREEN scoped lint + 2 loading tests. Commits: 566b46f9c.
+- [x] T9b S9 delegated, meeting, upload and polling lint errors plus typed structured presentation, proof: RED 28 lint errors, GREEN scoped lint + tsc + 16 tests. Commits: 566b46f9c.
+- [x] T2b S2 delegated, detail-page polling found during lint, proof: slow detail requests 8 to 3, peak 3 to 1, 13 checks + tsc. Commits: 31ecb9974.
 ## Log
 L1 Porfa, implementa la fase 1 y realiza pruebas de rendimiento antes y después de los cambios.
 L2 Parallel disjoint units with test harnesses. RDD disabled globally. No production or remote operations.
@@ -40,3 +40,44 @@ L13 Worktree candidate: S3 loopback 9 pairs per size 1 MiB 3.00 to 8.70 ms, 16 M
 L14 Independent verification found no candidate-caused blocker across S1–S9. Preserved its callback replay probe in test_bot_dispatch; focused 18 backend/2 worker passed again. Validation: 545 backend unit, 33 summary, 50 services, 38 web/marketing, 57 mobile, 21 GPU, 2 bot tests. ESLint probe failed as expected, 0 errors / 4 existing warnings on application. See docs/performance-phases-1-5.md. Native assessment high with untracked scope selected; RDD globally disabled, no review or receipt. About 4084 changed lines, including tests. All implementation local on perf/phase-one, commit boundaries pending required delivery decision (stacked-to-main or feature-branch-chain); no push, release or deployment. Cleanup of two extra scratch directories was blocked; Docker lab resources removed.
 L15 2026-12-30 «feature-branch-chain»
 L16 Keep the tracker separate from the completed tip. Each child targets the previous branch, starting with the tracker; no push, PR, merge or deployment. Stage only the verified files, including compatibility checks before queue and rendering changes. Split the downloader from its entrypoints and the bot worker from claim, callback and reconciliation. Verify every parent diff against 400 lines and compare the final Git blobs with the original tested snapshot, excluding this evolving log.
+L17 Local delivery evidence: each slice below is one commit, with the preceding row as base and the next as follow-up. The first row starts at main (15c035b). Rows show additions + deletions including lockfiles. Each diff was checked for unrelated paths, whitespace and the 400-line budget. RDD disabled/unmanaged for all slices; no receipt. No remote CI, pull request or deployment.
+
+### Local chain
+
+Read top to bottom: main → tracker (00) → 01 → … → 19. Review against the immediate parent, not main. Hold the tracker until the entire chain is reviewed. To omit a unit, hold its dependent children as well.
+
+| # | Local branch | Commit | + / − | Scope | Focused evidence |
+| --- | --- | --- | ---: | --- | --- |
+| 00 | `perf/phase-one` | `f3edbf36d` | 42 / 0 | Tracker | Task document and mirror read back |
+| 01 | `perf/01-meeting-sql` | `de4a71ec5` | 162 / 11 | T1 | 50 meeting tests; S3 client simulated |
+| 02 | `test/02-ui-baselines` | `ad94e0a6f` | 293 / 0 | T2, T7 | 2 compatibility tests on unchanged UI |
+| 03 | `perf/03-queue-polling` | `4e38a4c71` | 237 / 68 | T2 | 8 queue tests |
+| 04 | `perf/04-detail-polling` | `31ecb9974` | 251 / 56 | T2b | 5 detail poller tests |
+| 05 | `feat/05-audio-limits` | `5f37542c3` | 378 / 0 | T3 | 19 GPU tests, lock checked offline |
+| 06 | `fix/06-gpu-downloads` | `c823c25cf` | 58 / 4 | T3 | 21 GPU tests, both entrypoints |
+| 07 | `fix/07-worker-dedupe` | `cd6fed438` | 106 / 12 | T4 | 2 worker dispatch tests |
+| 08 | `fix/08-dispatch-claim` | `919fb44a0` | 263 / 85 | T4 | 10 backend tests; Ruff |
+| 09 | `fix/09-callback-atomicity` | `634c20960` | 160 / 80 | T4 | 14 backend tests; Ruff |
+| 10 | `fix/10-dispatch-recovery` | `7badf7595` | 289 / 6 | T4 | 18 backend tests; Ruff |
+| 11 | `perf/11-mcp-usage` | `a7572584c` | 114 / 5 | T5 | 11 MCP token tests |
+| 12 | `perf/12-upload-checkpoints` | `58f0cf801` | 176 / 51 | T6 | 22 upload tests; 4 mobile blobs matched |
+| 13 | `perf/13-structured-output` | `9a5e69581` | 271 / 96 | T7 | 8 structured output tests |
+| 14 | `perf/14-mermaid-cache` | `280de7caf` | 147 / 2 | T8 | 3 diagram tests |
+| 15 | `perf/15-defer-analytics` | `be570efe9` | 165 / 4 | T8 | 4 analytics tests with mocks |
+| 16 | `fix/16-dashboard-hooks` | `566b46f9c` | 215 / 147 | T9a, T9b | 2 template tests; lint and web types on combined result |
+| 17 | `build/17-pin-qdrant` | `e9387fe7b` | 9 / 1 | T9 | 13 Compose tests, config validated without interpolation |
+| 18 | `ci/18-frontend-checks` | `12223fab0` | 34 / 4 | T9 | 38 Node tests, tsc, ESLint exit 0 with 4 warnings |
+| 19 | `docs/19-performance-results` | tip¹ | 138 / 12 | Results | Report and tree readback; no runtime changes |
+
+¹ This row describes the commit containing this ledger. Resolve its ID with `git rev-parse docs/19-performance-results`. See [paired measurements and limits](../../docs/performance-phases-1-5.md).
+
+L18 The tests above are per-slice checks, not additional unique tests. Intermediate snapshots came from Git trees, not from overlaying the final worktree. For mobile, the four changed blobs were compared before running `jest --runInBand --no-cache __tests__/upload`. Node checks used `node --test` with the corresponding component tests. The full stage mapping fixture includes `zabt-mobile/lib/stage-utils.ts`; an incomplete archive failed before the corrected 38/38 run.
+
+L19 Python checks ran with `python -m pytest -p no:cacheprovider --noconftest -q` or equivalent against each unit in isolation. The first standalone meeting test import tried an unavailable local bucket; the rerun used a fake S3 client, not a storage integration test. The 05/06 runs used the GPU Python 3.12 environment with Torch and isolated pytest dependencies. The test-only connection guard allowed Windows asyncio's own socketpair and the GPU tests' loopback servers. One interrupted scratch directory could not be removed; subsequent temporary test fixtures were cleaned.
+
+L20 Across the tracker and children: 4152 lines including lockfiles, 4123 excluding the two generated lockfiles, largest slice 378. Net change against the base: 4124 lines across 53 paths. All 52 non-ledger files match the tested snapshot. Before publication, install the locked marketing dependency and run its type check. Remote publication, CI, approval and deployment are outside this local chain.
+
+Risk: items 1, 2, 3, 4 and 5 (stored state, token handling, worker protocol, concurrent polling/dispatch, dependencies and CI). Review the worker before the backend, and keep the tracker out of main until all children are integrated.
+
+L21 2026-12-30 «dale, instala la dependencia que falta, realiza las pruebas y si todo está bien haz push y genera los PRs»; «si dale, te autorizo en todo, instala la dependencia, haz las pruebas y genera los PRs sin merge»
+L22 Publication follow-up on branch 19 after e13ddf6a1: installed the locked Clarity 1.0.2 locally with verified integrity; marketing TypeScript went from TS2307 to exit 0. Frontend types passed. Added SPDX identifiers only to the six new CommonJS test files. Node 38/38, lint zero errors and four warnings. Earlier counts above describe the original review snapshots, before this follow-up. No merge authorized.
