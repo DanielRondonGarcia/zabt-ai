@@ -55,6 +55,7 @@ function buildMcpConnectionExample(endpoint: string): string {
 export function McpTokenManager() {
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [tokens, setTokens] = useState<McpTokenMetadata[]>([]);
+  const [checkedAt, setCheckedAt] = useState(0);
   const [linkedApps, setLinkedApps] = useState<McpLinkedApp[]>([]);
   const [label, setLabel] = useState("");
   const [expiresInDays, setExpiresInDays] = useState("30");
@@ -70,27 +71,34 @@ export function McpTokenManager() {
   const [error, setError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
 
-  async function refresh() {
-    setError(null);
-    try {
-      const [nextStatus, nextTokens, nextApps] = await Promise.all([
-        getMcpStatus(),
-        getMcpTokens(),
-        getMcpOAuthApps(),
-      ]);
-      setStatus(nextStatus);
-      setTokens(nextTokens);
-      setLinkedApps(nextApps);
-    } catch {
-      setError("MCP settings could not be loaded. Refresh the page and try again.");
-    } finally {
-      setLoading(false);
-    }
+  function refresh() {
+    return Promise.all([getMcpStatus(), getMcpTokens(), getMcpOAuthApps()])
+      .then(([nextStatus, nextTokens, nextApps]) => {
+        setStatus(nextStatus);
+        setTokens(nextTokens);
+        setCheckedAt(Date.now());
+        setLinkedApps(nextApps);
+      })
+      .catch(() => setError("MCP settings could not be loaded. Refresh the page and try again."))
+      .finally(() => setLoading(false));
   }
 
   useEffect(() => {
     void refresh();
   }, []);
+
+  // Refresh the visible expiry label only when the next active token expires.
+  useEffect(() => {
+    let nextExpiry = Infinity;
+    for (const token of tokens) {
+      const expiry = Date.parse(token.expires_at);
+      if (!token.revoked_at && expiry > checkedAt) nextExpiry = Math.min(nextExpiry, expiry);
+    }
+    if (!Number.isFinite(nextExpiry)) return;
+    const delay = Math.min(2_147_483_647, Math.max(0, nextExpiry - Date.now()));
+    const timer = window.setTimeout(() => setCheckedAt(Date.now()), delay);
+    return () => window.clearTimeout(timer);
+  }, [tokens, checkedAt]);
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -372,7 +380,7 @@ export function McpTokenManager() {
               <ul className="space-y-2" aria-label="MCP tokens">
                 {tokens.map((token) => {
                   const revoked = token.revoked_at !== null;
-                  const expired = new Date(token.expires_at).getTime() <= Date.now();
+                  const expired = Date.parse(token.expires_at) <= checkedAt;
                   return (
                     <li key={token.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3">
                       <div className="min-w-0 space-y-1">
