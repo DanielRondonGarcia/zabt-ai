@@ -19,8 +19,10 @@ interface QueueState {
 export class RetryQueue {
   private state: QueueState = { completed: [] };
   private readonly storageKey: string;
+  private completedNumbers = new Set<number>();
+  private dirtyCount = 0;
 
-  constructor(uploadId: string) {
+  constructor(uploadId: string, private readonly checkpointInterval = 1) {
     this.storageKey = `@zabt/upload/${uploadId}`;
   }
 
@@ -33,18 +35,40 @@ export class RetryQueue {
         this.state = { completed: [] };
       }
     }
+    this.state.completed.sort((a, b) => a.partNumber - b.partNumber);
+    this.completedNumbers = new Set(this.state.completed.map((part) => part.partNumber));
+    this.dirtyCount = 0;
   }
 
   async recordSuccess(partNumber: number, etag: string): Promise<void> {
-    if (!this.state.completed.find((p) => p.partNumber === partNumber)) {
-      this.state.completed.push({ partNumber, etag });
-      this.state.completed.sort((a, b) => a.partNumber - b.partNumber);
-      await AsyncStorage.setItem(this.storageKey, JSON.stringify(this.state));
+    if (this.completedNumbers.has(partNumber)) return;
+    const completed = this.state.completed;
+    const part = { partNumber, etag };
+    if (!completed.length || completed[completed.length - 1].partNumber < partNumber) {
+      completed.push(part);
+    } else {
+      let low = 0;
+      let high = completed.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (completed[mid].partNumber < partNumber) low = mid + 1;
+        else high = mid;
+      }
+      completed.splice(low, 0, part);
     }
+    this.completedNumbers.add(partNumber);
+    this.dirtyCount++;
+    if (this.dirtyCount >= this.checkpointInterval) await this.flush();
+  }
+
+  async flush(): Promise<void> {
+    if (!this.dirtyCount) return;
+    await AsyncStorage.setItem(this.storageKey, JSON.stringify(this.state));
+    this.dirtyCount = 0;
   }
 
   shouldAttempt(partNumber: number): boolean {
-    return !this.state.completed.find((p) => p.partNumber === partNumber);
+    return !this.completedNumbers.has(partNumber);
   }
 
   getCompletedParts(): CompletedPart[] {
@@ -53,6 +77,8 @@ export class RetryQueue {
 
   async clear(): Promise<void> {
     this.state = { completed: [] };
+    this.completedNumbers.clear();
+    this.dirtyCount = 0;
     await AsyncStorage.removeItem(this.storageKey);
   }
 }
