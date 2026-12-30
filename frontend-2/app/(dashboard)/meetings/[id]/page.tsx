@@ -174,7 +174,7 @@ export default function MeetingDetailPage({
   const [isRetryingSummary, setIsRetryingSummary] = useState(false);
   const [retrySummaryError, setRetrySummaryError] = useState<string | null>(null);
 
-  const { setSeekRequest } = useTranscriptStore();
+  const setSeekRequest = useTranscriptStore((state) => state.setSeekRequest);
   const resetTranscriptMedia = useTranscriptStore((state) => state.reset);
 
   useEffect(() => {
@@ -1151,7 +1151,7 @@ export default function MeetingDetailPage({
                     )}
                   </div>
 
-                  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 sm:px-5">
+                  <div data-transcript-scroll className="min-h-0 flex-1 overflow-y-auto overscroll-contain motion-safe:scroll-smooth px-4 sm:px-5">
                     {meeting.segments && meeting.segments.length > 0 ? (
                       transcriptView === "roman" && meeting.transliterated_text ? (
                         (() => {
