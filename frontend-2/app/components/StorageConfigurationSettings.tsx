@@ -42,27 +42,22 @@ export function StorageConfigurationSettings() {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
 
-  const loadConfiguration = useCallback(async () => {
-    setLoading(true);
-    setLoadError(false);
-    try {
-      const saved = await getStorageConfiguration();
-      setConfiguration(saved);
-      setProvider(saved.provider);
-      setEndpointUrl(saved.s3_endpoint_url ?? "");
-      setRegion(saved.aws_region ?? "");
-      setBucket(saved.aws_bucket ?? "");
-      setAccessKeyId(saved.aws_access_key_id ?? "");
-      setSecretAccessKey("");
-    } catch (error) {
-      if (getApiErrorStatus(error) === 403) {
-        setAccessDenied(true);
-      } else {
-        setLoadError(true);
-      }
-    } finally {
-      setLoading(false);
-    }
+  const loadConfiguration = useCallback(() => {
+    return getStorageConfiguration()
+      .then((saved) => {
+        setConfiguration(saved);
+        setProvider(saved.provider);
+        setEndpointUrl(saved.s3_endpoint_url ?? "");
+        setRegion(saved.aws_region ?? "");
+        setBucket(saved.aws_bucket ?? "");
+        setAccessKeyId(saved.aws_access_key_id ?? "");
+        setSecretAccessKey("");
+      })
+      .catch((error: unknown) => {
+        if (getApiErrorStatus(error) === 403) setAccessDenied(true);
+        else setLoadError(true);
+      })
+      .finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {
@@ -161,7 +156,11 @@ export function StorageConfigurationSettings() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void loadConfiguration()}
+            onClick={() => {
+              setLoading(true);
+              setLoadError(false);
+              void loadConfiguration();
+            }}
           >
             Try again
           </Button>
