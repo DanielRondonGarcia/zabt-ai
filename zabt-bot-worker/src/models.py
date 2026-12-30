@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2025-2026 Afeef Janjua
-from pydantic import BaseModel
+from pydantic import BaseModel, UUID4
 
 
 class BotJobInput(BaseModel):
@@ -8,6 +8,7 @@ class BotJobInput(BaseModel):
     event_id: int
     callback_url: str
     bot_job_id: int | None = None
+    dispatch_id: UUID4 | None = None
 
 
 class BotJobResult(BaseModel):

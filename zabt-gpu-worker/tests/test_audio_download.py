@@ -137,6 +137,60 @@ def test_invalid_url_does_not_expose_secret(tmp_path):
     assert "secret=hidden" not in str(exc.value)
 
 
+@pytest.mark.parametrize("entrypoint", ["handler", "server"])
+def test_entrypoints_use_bounded_downloader_and_clean_failure(
+    service, tmp_path, monkeypatch, entrypoint
+):
+    import importlib
+    import sys
+    import types
+
+    fake_torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False))
+    fake_whisper = types.SimpleNamespace(load_model=lambda *a, **k: object())
+    fake_sentry = types.SimpleNamespace(capture_exception=lambda exc: None, flush=lambda **kw: None)
+    fake_runpod = types.SimpleNamespace(
+        serverless=types.SimpleNamespace(progress_update=lambda *a: None)
+    )
+    for name, value in [
+        ("torch", fake_torch),
+        ("whisperx", fake_whisper),
+        ("sentry_sdk", fake_sentry),
+        ("runpod", fake_runpod),
+    ]:
+        monkeypatch.setitem(sys.modules, name, value)
+    sys.modules.pop("src." + entrypoint, None)
+    module = importlib.import_module("src." + entrypoint)
+    created = []
+    real_temp = module.tempfile.NamedTemporaryFile
+
+    def temp(*args, **kwargs):
+        kwargs["dir"] = tmp_path
+        f = real_temp(*args, **kwargs)
+        created.append(f.name)
+        return f
+
+    monkeypatch.setattr(module.tempfile, "NamedTemporaryFile", temp)
+    monkeypatch.setattr(
+        module,
+        "download_audio",
+        lambda url, path: download_audio(
+            url, path, max_bytes=3 * 1024 * 1024, max_attempts=1, deadline_seconds=3
+        ),
+    )
+    url = service[0] + "/short?secret=hidden"
+    if entrypoint == "handler":
+        result = module.handler({"input": {"audio_url": url}})
+        error = result["error"]
+    else:
+        module._jobs["test"] = {"status": "QUEUED"}
+        module._process_job("test", module.TranscriptionJobInput(audio_url=url))
+        assert module._jobs["test"]["status"] == "FAILED"
+        error = module._jobs["test"]["error"]
+    assert "secret=hidden" not in error
+    assert created and not __import__("os").path.exists(created[0])
+    sys.modules.pop("src." + entrypoint, None)
+
+
 def test_deadline_interrupts_stalled_headers(service, tmp_path):
     destination = tmp_path / "audio"
     start = time.monotonic()

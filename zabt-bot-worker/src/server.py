@@ -9,7 +9,7 @@ from threading import Lock
 
 import httpx
 import logfire
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from src.config import settings
 from src.logging import get_logger, init_sentry, init_logfire
@@ -55,19 +55,22 @@ app = FastAPI(title="Zabt Bot Worker", version="0.2.0")
 
 # In-memory job tracking
 _jobs: dict[str, dict] = {}
+_bot_job_index: dict[int, str] = {}
 _jobs_lock = Lock()
 
 
 @app.get("/health")
 def health():
     with _jobs_lock:
-        active = sum(1 for j in _jobs.values() if j["status"] in ("joining", "recording", "waiting_lobby"))
+        active = sum(
+            1 for j in _jobs.values() if j["status"] in ("joining", "recording", "waiting_lobby")
+        )
     return {"status": "ok", "worker_id": settings.WORKER_ID, "active_jobs": active}
 
 
 @app.post("/jobs")
 async def create_job(input: BotJobInput):
-    job_id = str(uuid.uuid4())
+    job_id = str(input.dispatch_id or uuid.uuid4())
 
     logger.info(
         "create_job: event_id=%s bot_job_id=%s join_url_preview=%.50s callback_url=%s",
@@ -78,6 +81,21 @@ async def create_job(input: BotJobInput):
     )
 
     with _jobs_lock:
+        existing_id = _bot_job_index.get(input.bot_job_id) if input.bot_job_id is not None else None
+        if existing_id is None and job_id in _jobs:
+            existing_id = job_id
+        if existing_id is not None:
+            existing = _jobs[existing_id]
+            if existing["input"] != input:
+                raise HTTPException(status_code=409, detail="Conflicting bot job")
+            return BotJobStatus(
+                id=existing_id,
+                status=existing["status"],
+                result=existing.get("result"),
+                error=existing.get("error"),
+            )
+        if input.bot_job_id is not None:
+            _bot_job_index[input.bot_job_id] = job_id
         _jobs[job_id] = {
             "status": "queued",
             "input": input,
@@ -91,12 +109,15 @@ async def create_job(input: BotJobInput):
     logger.debug("create_job: job_id=%s queued", job_id)
 
     # Capture PostHog event
-    capture_event("bot_job_created", {
-        "event_id": input.event_id,
-        "bot_job_id": input.bot_job_id,
-        "job_id": job_id,
-        "worker_id": settings.WORKER_ID,
-    })
+    capture_event(
+        "bot_job_created",
+        {
+            "event_id": input.event_id,
+            "bot_job_id": input.bot_job_id,
+            "job_id": job_id,
+            "worker_id": settings.WORKER_ID,
+        },
+    )
 
     return BotJobStatus(id=job_id, status="queued")
 
@@ -222,14 +243,13 @@ async def _run_job(job_id: str, input: BotJobInput) -> None:
             "error": str(e)[:500],
         })
 
-        _update_status(job_id, "failed", error=str(e))
-
         result = BotJobResult(
             event_id=input.event_id,
             bot_job_id=input.bot_job_id,
             status="failed",
             error_message=str(e)[:500],
         )
+        _update_status(job_id, "failed", result=result, error=str(e))
         await _send_callback(input.callback_url, result)
 
     finally:

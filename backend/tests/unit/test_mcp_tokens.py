@@ -171,3 +171,96 @@ def test_management_revoke_is_owner_scoped(mcp_database, monkeypatch: pytest.Mon
 
     assert response.status_code == 404
     assert service.resolve(raw_token, owner_id=1) is not None
+
+
+def test_last_use_is_throttled_and_authentication_remains_fresh(mcp_database, monkeypatch):
+    from sqlalchemy import event
+    import app.services.mcp_tokens as module
+
+    service = MCPTokenService(mcp_database)
+    record, raw = service.create(1, "throttle", 1)
+    now = datetime.utcnow()
+    monkeypatch.setattr(module, "_utc_now", lambda: now)
+    updates = []
+
+    @event.listens_for(mcp_database, "before_cursor_execute")
+    def count_updates(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("UPDATE "):
+            updates.append(statement)
+
+    assert service.resolve(raw).last_used_at == now
+    assert service.resolve(raw).last_used_at == now
+    assert len(updates) == 1
+    now += timedelta(seconds=59)
+    assert service.resolve(raw).last_used_at == now - timedelta(seconds=59)
+    assert len(updates) == 1
+    now += timedelta(seconds=1)
+    assert service.resolve(raw).last_used_at == now
+    assert len(updates) == 2
+
+    assert service.resolve(raw, owner_id=2) is None
+    assert service.resolve(raw + "bad") is None
+    with Session(mcp_database) as session:
+        owner = session.get(User, 1)
+        owner.is_active = False
+        session.add(owner)
+        session.commit()
+    assert service.resolve(raw) is None
+    with Session(mcp_database) as session:
+        owner = session.get(User, 1)
+        owner.is_active = True
+        token = session.get(MCPToken, record.id)
+        token.expires_at = now
+        session.add_all([owner, token])
+        session.commit()
+    assert service.resolve(raw) is None
+    with Session(mcp_database) as session:
+        token = session.get(MCPToken, record.id)
+        token.expires_at = now + timedelta(days=1)
+        session.add(token)
+        session.commit()
+    assert service.revoke(record.id, 1)
+    assert service.resolve(raw) is None
+
+
+def test_concurrent_first_use_has_one_telemetry_update(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Lock
+    from sqlalchemy import event
+    import app.services.mcp_tokens as module
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'concurrent.db'}", connect_args={"timeout": 10})
+    json_column = User.__table__.c.language_preferences
+    original_type = json_column.type
+    json_column.type = JSON()
+    try:
+        SQLModel.metadata.create_all(engine, tables=[User.__table__, MCPToken.__table__])
+        with Session(engine) as session:
+            session.add(User(id=1, email="concurrent@example.com"))
+            session.commit()
+        service = MCPTokenService(engine)
+        _, raw = service.create(1, "concurrent", 1)
+        now = datetime.utcnow()
+        monkeypatch.setattr(module, "_utc_now", lambda: now)
+        barrier = Barrier(2, timeout=10)
+        rows = []
+        lock = Lock()
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def synchronize(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith("UPDATE "):
+                barrier.wait()
+
+        @event.listens_for(engine, "after_cursor_execute")
+        def count_changed(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith("UPDATE "):
+                with lock:
+                    rows.append(cursor.rowcount)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(service.resolve, [raw, raw]))
+        assert all(result is not None for result in results)
+        assert sorted(rows) == [0, 1]
+    finally:
+        json_column.type = original_type
+        engine.dispose()

@@ -130,11 +130,11 @@ jobs:
       - run: npm ci
       - name: Build shared package
         run: npm run build:shared
-      - name: Test model-stage progress mapping
-        run: node --test frontend-2/tests/stage-utils.test.cjs
+      - name: Test frontend and analytics
+        run: node --test frontend-2/tests/*.test.cjs zabt-marketing/tests/*.test.cjs
       - name: Type-check frontend
         working-directory: frontend-2
         run: npx tsc --noEmit
       - name: Lint frontend
         working-directory: frontend-2
-        run: npx eslint . || true
+        run: npm run lint -- .
