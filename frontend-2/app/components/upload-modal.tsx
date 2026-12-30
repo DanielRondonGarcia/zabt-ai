@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2025-2026 Afeef Janjua
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, useEffectEvent } from "react";
 import axios from "axios";
 import { usePostHog } from "posthog-js/react";
 import { Stethoscope, AudioLines, AlertCircle, X } from "lucide-react";
@@ -61,17 +61,6 @@ export function UploadModal({ isOpen, onOpenChange }: UploadModalProps) {
     // Track which meetingIds have already been pushed to the queue
     const pushedToQueue = useRef<Set<number>>(new Set());
 
-    // Close on Escape key
-    useEffect(() => {
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape" && isOpen) {
-                handleCloseRequest();
-            }
-        };
-        window.addEventListener("keydown", handleKeyDown);
-        return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [isOpen]);
-
     // Push completed uploads to the processing queue and auto-close when all done
     useEffect(() => {
         for (const item of uploads) {
@@ -95,6 +84,14 @@ export function UploadModal({ isOpen, onOpenChange }: UploadModalProps) {
         }
     }, [uploads, addItem, onOpenChange]);
 
+    const cancelAll = () => {
+        uploads.forEach((u) => {
+            if (u.status === "uploading") {
+                u.abortController.abort();
+            }
+        });
+    };
+
     const handleCloseRequest = () => {
         const hasActive = uploads.some((u) => u.status === "uploading");
         if (hasActive) {
@@ -106,6 +103,17 @@ export function UploadModal({ isOpen, onOpenChange }: UploadModalProps) {
         setRejectedFiles([]);
         onOpenChange(false);
     };
+
+    // Observe the latest uploads without replacing the listener on every progress event.
+    const onEscape = useEffectEvent(handleCloseRequest);
+    useEffect(() => {
+        if (!isOpen) return;
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") onEscape();
+        };
+        window.addEventListener("keydown", handleKeyDown);
+        return () => window.removeEventListener("keydown", handleKeyDown);
+    }, [isOpen]);
 
     const handleFileSelect = (files: File[]) => {
         const newUploads: UploadItem[] = [];
@@ -160,7 +168,7 @@ export function UploadModal({ isOpen, onOpenChange }: UploadModalProps) {
             await axios.put(presignedData.upload_url, item.file, {
                 headers: { "Content-Type": item.file.type || "audio/mpeg" },
                 signal: item.abortController.signal,
-                onUploadProgress: (progressEvent: any) => {
+                onUploadProgress: (progressEvent) => {
                     const loaded = progressEvent.loaded;
                     const total = progressEvent.total || item.file.size;
                     const progress = Math.round((loaded * 100) / total);
@@ -189,8 +197,8 @@ export function UploadModal({ isOpen, onOpenChange }: UploadModalProps) {
                 file_type: item.file.type || "audio/mpeg",
                 transcription_type: transcriptionType,
             });
-        } catch (err: any) {
-            if (err.name === "CanceledError" || err.message === "canceled") {
+        } catch (err: unknown) {
+            if (typeof err === "object" && err !== null && (("name" in err && err.name === "CanceledError") || ("message" in err && err.message === "canceled"))) {
                 setUploads((prev) =>
                     prev.map((u) => u.id === item.id ? { ...u, status: "cancelled" } : u)
                 );
@@ -210,13 +218,7 @@ export function UploadModal({ isOpen, onOpenChange }: UploadModalProps) {
         }
     };
 
-    const cancelAll = () => {
-        uploads.forEach((u) => {
-            if (u.status === "uploading") {
-                u.abortController.abort();
-            }
-        });
-    };
+
 
     return (
         <Dialog
