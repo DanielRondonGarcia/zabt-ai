@@ -7,13 +7,13 @@ Models are loaded globally so they persist across jobs (warm workers).
 
 import os
 import tempfile
-import urllib.request
 
 import runpod
 import sentry_sdk
 import torch
 import whisperx
 
+from src.audio_download import download_audio
 from src.config import settings
 from src.logging import get_logger
 from src.pipeline import PipelineConfig, format_result, run_pipeline
@@ -48,7 +48,7 @@ def handler(job):
         runpod.serverless.progress_update(job, "downloading")
         with tempfile.NamedTemporaryFile(delete=False, suffix=".audio") as tmp:
             tmp_path = tmp.name
-        urllib.request.urlretrieve(audio_url, tmp_path)
+        download_audio(audio_url, tmp_path)
         logger.info("Audio downloaded to %s", tmp_path)
 
         from src.audio_validation import validate_audio_stream
