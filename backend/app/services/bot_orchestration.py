@@ -4,8 +4,10 @@
 
 from datetime import datetime
 from typing import Optional
+from uuid import uuid4
 
 import httpx
+from sqlalchemy import update
 from sqlmodel import Session, select
 
 from app.core.config import settings
@@ -22,105 +24,109 @@ class BotOrchestrationService:
         self.bot_worker_url = settings.BOT_WORKER_URL
 
     async def dispatch_bot(self, calendar_event: CalendarEvent) -> BotJob:
-        """Create a BotJob and dispatch to the bot worker."""
-        logger.debug(
-            "dispatch_bot: event_id=%s join_url_preview=%.50s auto_join=%s",
-            calendar_event.id,
-            calendar_event.join_url[:50] if calendar_event.join_url else None,
-            calendar_event.auto_join,
-        )
-
+        """Claim an idle event atomically before contacting the worker."""
         if not calendar_event.join_url:
             raise ValueError(f"CalendarEvent {calendar_event.id} has no join_url")
 
-        # 1. Create BotJob record (status=queued)
-        bot_job = BotJob(
-            calendar_event_id=calendar_event.id,
-            join_url=calendar_event.join_url,
-            status=BotJobStatus.QUEUED,
-        )
         with Session(engine) as session:
-            session.add(bot_job)
+            claimed = session.exec(
+                update(CalendarEvent)
+                .where(
+                    CalendarEvent.id == calendar_event.id,
+                    CalendarEvent.bot_status == BotStatus.IDLE,
+                )
+                .values(bot_status=BotStatus.SCHEDULED, updated_at=datetime.utcnow())
+            )
+            if not claimed.rowcount:
+                job = session.exec(
+                    select(BotJob)
+                    .where(BotJob.calendar_event_id == calendar_event.id)
+                    .order_by(BotJob.id.desc())
+                ).first()
+                if job is None:
+                    raise RuntimeError("Event already claimed without a bot job")
+                return job
+            # Persist the worker's opaque lookup key before the POST. If its
+            # response is lost we can use the existing status endpoint.
+            dispatch_id = str(uuid4())
+            job = BotJob(
+                calendar_event_id=calendar_event.id,
+                join_url=calendar_event.join_url,
+                status=BotJobStatus.QUEUED,
+                worker_instance_id=dispatch_id,
+                error_message="Dispatch pending; awaiting worker confirmation",
+            )
+            session.add(job)
             session.commit()
-            session.refresh(bot_job)
+            session.refresh(job)
+            job_id = job.id
 
-        # 2. POST to bot worker
-        # Use internal Docker network URL for callback (bot worker → api service)
-        callback_url = "http://api:8000/api/v1/integrations/bot-callback"
         payload = {
             "join_url": calendar_event.join_url,
             "event_id": calendar_event.id,
-            "bot_job_id": bot_job.id,
-            "callback_url": callback_url,
+            "bot_job_id": job_id,
+            "dispatch_id": dispatch_id,
+            "callback_url": "http://api:8000/api/v1/integrations/bot-callback",
         }
-
         try:
-            logger.debug(
-                "dispatch_bot: POSTing to bot_worker_url=%s payload_event_id=%s",
-                self.bot_worker_url,
-                calendar_event.id,
-            )
-
             async with httpx.AsyncClient(timeout=30.0) as client:
-                resp = await client.post(
-                    f"{self.bot_worker_url}/jobs",
-                    json=payload,
+                response = await client.post(f"{self.bot_worker_url}/jobs", json=payload)
+                response.raise_for_status()
+                data = response.json()
+                if not isinstance(data.get("id") or data.get("worker_instance_id"), str):
+                    raise ValueError("Worker response did not include a job identifier")
+        except Exception as exc:
+            # Connection establishment failures and validation rejection are definite;
+            # everything else may have reached the worker and must never be retried blindly.
+            definite = isinstance(exc, httpx.ConnectError) or (
+                isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (400, 422)
+            )
+            with Session(engine) as session:
+                changed = session.exec(
+                    update(BotJob)
+                    .where(BotJob.id == job_id, BotJob.status == BotJobStatus.QUEUED)
+                    .values(
+                        status=BotJobStatus.FAILED if definite else BotJobStatus.QUEUED,
+                        error_message=(
+                            "Failed to dispatch to bot worker"
+                            if definite
+                            else "Delivery uncertain; awaiting worker reconciliation"
+                        ),
+                        updated_at=datetime.utcnow(),
+                    )
                 )
-                resp.raise_for_status()
-                data = resp.json()
-
-            logger.debug(
-                "dispatch_bot: bot worker response worker_instance_id=%s",
-                data.get("worker_instance_id"),
-            )
-
-            # 3. Update BotJob with worker_instance_id
-            with Session(engine) as session:
-                job = session.get(BotJob, bot_job.id)
-                if job:
-                    job.worker_instance_id = data.get("worker_instance_id")
-                    job.status = BotJobStatus.JOINING
-                    job.updated_at = datetime.utcnow()
-                    session.add(job)
-                    session.commit()
-                    session.refresh(job)
-                    bot_job = job
-
-            # 4. Update CalendarEvent bot_status to "scheduled"
-            with Session(engine) as session:
-                event = session.get(CalendarEvent, calendar_event.id)
-                if event:
-                    event.bot_status = BotStatus.SCHEDULED
-                    event.updated_at = datetime.utcnow()
-                    session.add(event)
-                    session.commit()
-
-        except Exception:
-            logger.exception(
-                "dispatch_bot: failed to dispatch bot for event %s", calendar_event.id
-            )
-            # Mark job as failed AND reset event bot_status to idle for retry
-            with Session(engine) as session:
-                job = session.get(BotJob, bot_job.id)
-                if job:
-                    job.status = BotJobStatus.FAILED
-                    job.error_message = "Failed to dispatch to bot worker"
-                    job.updated_at = datetime.utcnow()
-                    session.add(job)
-                event = session.get(CalendarEvent, calendar_event.id)
-                if event:
-                    event.bot_status = BotStatus.IDLE
-                    event.updated_at = datetime.utcnow()
-                    session.add(event)
+                if definite and changed.rowcount:
+                    session.exec(
+                        update(CalendarEvent)
+                        .where(
+                            CalendarEvent.id == calendar_event.id,
+                            CalendarEvent.bot_status == BotStatus.SCHEDULED,
+                        )
+                        .values(bot_status=BotStatus.IDLE, updated_at=datetime.utcnow())
+                    )
                 session.commit()
             raise
 
-        logger.info(
-            "dispatch_bot: dispatched bot_job=%s for event=%s",
-            bot_job.id,
-            calendar_event.id,
-        )
-        return bot_job
+        with Session(engine) as session:
+            # Conditional status update cannot roll back an early callback.
+            session.exec(
+                update(BotJob)
+                .where(BotJob.id == job_id)
+                .values(
+                    worker_instance_id=data.get("id") or data.get("worker_instance_id"),
+                    updated_at=datetime.utcnow(),
+                )
+            )
+            session.exec(
+                update(BotJob)
+                .where(
+                    BotJob.id == job_id,
+                    BotJob.status == BotJobStatus.QUEUED,
+                )
+                .values(status=BotJobStatus.JOINING, error_message=None)
+            )
+            session.commit()
+            return session.get(BotJob, job_id)
 
     def handle_callback(self, result: dict) -> None:
         """Handle callback from bot worker when meeting ends."""
