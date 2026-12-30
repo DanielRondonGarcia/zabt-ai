@@ -4,7 +4,7 @@
 
 from datetime import datetime
 from typing import Optional
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 from sqlalchemy import update
@@ -127,6 +127,62 @@ class BotOrchestrationService:
             )
             session.commit()
             return session.get(BotJob, job_id)
+
+    async def reconcile_dispatch(self, job_id: int) -> None:
+        """Read worker state without resubmitting an uncertain delivery."""
+        with Session(engine) as session:
+            job = session.get(BotJob, job_id)
+            if not job or job.status != BotJobStatus.QUEUED or not job.worker_instance_id:
+                return
+            event_id = job.calendar_event_id
+            try:
+                dispatch_id = str(UUID(job.worker_instance_id))
+            except ValueError:
+                logger.warning("Bot job %s has no valid worker lookup ID", job_id)
+                return
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            response = await client.get(f"{self.bot_worker_url}/jobs/{dispatch_id}")
+            response.raise_for_status()
+            data = response.json()
+        if data.get("status") == "not_found":
+            logger.warning("Bot job %s remains uncertain: worker has no matching job", job_id)
+            return
+        if data.get("id") != dispatch_id:
+            logger.warning("Rejected mismatched worker response for bot job %s", job_id)
+            return
+        if data.get("result"):
+            result = data["result"]
+            if (
+                not isinstance(result, dict)
+                or result.get("bot_job_id") != job_id
+                or result.get("event_id") != event_id
+                or result.get("status") not in ("completed", "failed")
+            ):
+                logger.warning("Rejected mismatched worker result for bot job %s", job_id)
+                return
+            self.handle_callback(result)
+            return
+        if data.get("status") not in (
+            "queued",
+            "joining",
+            "waiting_lobby",
+            "recording",
+            "uploading",
+        ):
+            logger.warning("Worker returned no identifiable state for bot job %s", job_id)
+            return
+        with Session(engine) as session:
+            session.exec(
+                update(BotJob)
+                .where(
+                    BotJob.id == job_id,
+                    BotJob.status == BotJobStatus.QUEUED,
+                )
+                .values(
+                    status=BotJobStatus.JOINING, error_message=None, updated_at=datetime.utcnow()
+                )
+            )
+            session.commit()
 
     def handle_callback(self, result: dict) -> None:
         """Handle callback from bot worker when meeting ends."""
