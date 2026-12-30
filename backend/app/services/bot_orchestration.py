@@ -134,7 +134,7 @@ class BotOrchestrationService:
         event_id = result.get("event_id")
         callback_status = result.get("status", "failed")
 
-        # 1. Find BotJob
+        meeting_id = None
         with Session(engine) as session:
             if bot_job_id:
                 job = session.get(BotJob, bot_job_id)
@@ -155,92 +155,68 @@ class BotOrchestrationService:
                     event_id,
                 )
                 return
+            if event_id is not None and job.calendar_event_id != event_id:
+                logger.warning("Ignored callback with mismatched event for bot job %s", job.id)
+                return
 
-            # 2. Update BotJob with results
-            job.audio_url = result.get("audio_url")
-            job.duration_seconds = result.get("duration_seconds")
-            job.speakers_count = result.get("speakers_count")
-            job.attendees = result.get("attendees", [])
-            job.ended_at = datetime.utcnow()
-            job.updated_at = datetime.utcnow()
+            # One callback owns the terminal transition and its side effects.
+            values = {
+                "audio_url": result.get("audio_url"),
+                "duration_seconds": result.get("duration_seconds"),
+                "speakers_count": result.get("speakers_count"),
+                "attendees": result.get("attendees", []),
+                "ended_at": datetime.utcnow(),
+                "updated_at": datetime.utcnow(),
+                "status": BotJobStatus.COMPLETED
+                if callback_status == "completed"
+                else BotJobStatus.FAILED,
+                "error_message": None
+                if callback_status == "completed"
+                else result.get("error_message", "Unknown error"),
+            }
+            changed = session.exec(
+                update(BotJob)
+                .where(
+                    BotJob.id == job.id,
+                    BotJob.status.notin_([BotJobStatus.COMPLETED, BotJobStatus.FAILED]),
+                )
+                .values(**values)
+            )
+            if not changed.rowcount:
+                return
+            event = session.get(CalendarEvent, job.calendar_event_id, with_for_update=True)
+            if event and event.meeting_id is None and event.bot_status != BotStatus.COMPLETED:
+                event.bot_status = (
+                    BotStatus.COMPLETED if callback_status == "completed" else BotStatus.IDLE
+                )
+                event.updated_at = datetime.utcnow()
+                if callback_status == "completed" and result.get("audio_url"):
+                    from app.models import Meeting
 
-            if callback_status == "completed":
-                job.status = BotJobStatus.COMPLETED
-            else:
-                job.status = BotJobStatus.FAILED
-                job.error_message = result.get("error_message", "Unknown error")
-
-            session.add(job)
+                    # A failure creating/linking the recording must also roll back
+                    # the terminal claim, so that a callback retry can recover.
+                    meeting = Meeting(
+                        title=event.title,
+                        owner_id=event.user_id,
+                        file_path=result["audio_url"],
+                        source_type="bot",
+                        status="processing",
+                    )
+                    session.add(meeting)
+                    session.flush()
+                    event.meeting_id = meeting_id = meeting.id
+                session.add(event)
             session.commit()
 
-            calendar_event_id = job.calendar_event_id
+        if meeting_id is not None:
+            from app.worker import dispatch_pipeline
 
-        # 3. Update CalendarEvent status
-        with Session(engine) as session:
-            event = session.get(CalendarEvent, calendar_event_id)
-            if event:
-                if callback_status == "completed":
-                    event.bot_status = BotStatus.COMPLETED
-                else:
-                    # Reset to idle so the event can be retried on next dispatch
-                    event.bot_status = BotStatus.IDLE
-                event.updated_at = datetime.utcnow()
-                session.add(event)
-                session.commit()
-
-        # 4. If completed and audio_url present, create Meeting and dispatch transcription
-        if callback_status == "completed" and result.get("audio_url"):
-            self._create_meeting_and_transcribe(calendar_event_id, result)
+            dispatch_pipeline(meeting_id)
 
         logger.info(
             "handle_callback: processed bot_job_id=%s status=%s",
             bot_job_id,
             callback_status,
-        )
-
-    def _create_meeting_and_transcribe(
-        self, calendar_event_id: int, result: dict
-    ) -> None:
-        """Create a Meeting record from bot recording and dispatch the transcription pipeline."""
-        from app.models import Meeting
-
-        with Session(engine) as session:
-            event = session.get(CalendarEvent, calendar_event_id)
-            if not event:
-                logger.warning(
-                    "_create_meeting_and_transcribe: event %s not found",
-                    calendar_event_id,
-                )
-                return
-
-            # Create Meeting record
-            meeting = Meeting(
-                title=event.title,
-                owner_id=event.user_id,
-                file_path=result.get("audio_url", ""),
-                source_type="bot",
-                status="processing",
-            )
-            session.add(meeting)
-            session.commit()
-            session.refresh(meeting)
-
-            # Link meeting to calendar event
-            event.meeting_id = meeting.id
-            event.updated_at = datetime.utcnow()
-            session.add(event)
-            session.commit()
-
-            meeting_id = meeting.id
-
-        # Dispatch transcription pipeline
-        from app.worker import dispatch_pipeline
-
-        dispatch_pipeline(meeting_id)
-        logger.info(
-            "_create_meeting_and_transcribe: dispatched pipeline meeting_id=%s event_id=%s",
-            meeting_id,
-            calendar_event_id,
         )
 
     def get_jobs_for_event(self, event_id: int) -> list[BotJob]:

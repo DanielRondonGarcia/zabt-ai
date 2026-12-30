@@ -220,7 +220,7 @@ def test_callback_handles_missing_identifier_and_missing_job_without_changes():
     assert FakeSession.jobs == {}
 
 
-def test_callback_updates_job_by_job_id_for_success_and_failure_by_event_id():
+def test_older_failure_does_not_reopen_a_completed_event():
     event = _event()
     old_job = BotJob(id=1, calendar_event_id=event.id, join_url=event.join_url, status=BotJobStatus.RECORDING)
     new_job = BotJob(id=2, calendar_event_id=event.id, join_url=event.join_url, status=BotJobStatus.RECORDING)
@@ -241,12 +241,23 @@ def test_callback_updates_job_by_job_id_for_success_and_failure_by_event_id():
     assert event.bot_status == BotStatus.COMPLETED
 
     BotOrchestrationService().handle_callback(
-        {"event_id": event.id, "status": "failed", "error_message": "bot rejected"}
+        {"bot_job_id": 1, "status": "failed", "error_message": "bot rejected"}
     )
 
     failed_jobs = [job for job in FakeSession.jobs.values() if job.status == BotJobStatus.FAILED]
     assert len(failed_jobs) == 1
     assert failed_jobs[0].error_message == "bot rejected"
+    assert event.bot_status == BotStatus.COMPLETED
+
+
+def test_legacy_callback_with_event_id_can_report_failure():
+    event = _event(bot_status=BotStatus.SCHEDULED)
+    job = BotJob(id=1, calendar_event_id=event.id, join_url=event.join_url, status=BotJobStatus.JOINING)
+    FakeSession.jobs = {1: job}
+    BotOrchestrationService().handle_callback(
+        {"event_id": event.id, "status": "failed", "error_message": "bot rejected"}
+    )
+    assert job.status == BotJobStatus.FAILED
     assert event.bot_status == BotStatus.IDLE
 
 
