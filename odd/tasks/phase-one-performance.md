@@ -78,3 +78,6 @@ L19 Python checks ran with `python -m pytest -p no:cacheprovider --noconftest -q
 L20 Across the tracker and children: 4152 lines including lockfiles, 4123 excluding the two generated lockfiles, largest slice 378. Net change against the base: 4124 lines across 53 paths. All 52 non-ledger files match the tested snapshot. Before publication, install the locked marketing dependency and run its type check. Remote publication, CI, approval and deployment are outside this local chain.
 
 Risk: items 1, 2, 3, 4 and 5 (stored state, token handling, worker protocol, concurrent polling/dispatch, dependencies and CI). Review the worker before the backend, and keep the tracker out of main until all children are integrated.
+
+L21 2026-12-30 «dale, instala la dependencia que falta, realiza las pruebas y si todo está bien haz push y genera los PRs»; «si dale, te autorizo en todo, instala la dependencia, haz las pruebas y genera los PRs sin merge»
+L22 Publication follow-up on branch 19 after e13ddf6a1: installed the locked Clarity 1.0.2 locally with verified integrity; marketing TypeScript went from TS2307 to exit 0. Frontend types passed. Added SPDX identifiers only to the six new CommonJS test files. Node 38/38, lint zero errors and four warnings. Earlier counts above describe the original review snapshots, before this follow-up. No merge authorized.
