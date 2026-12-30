@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Afeef Janjua
 "use client";
 
-import { memo } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import type { TranscriptSegment, TranscriptWord } from "@/app/lib/api";
 import { useTranscriptStore } from "@/app/lib/use-transcript-store";
 import { UserRound } from "lucide-react";
@@ -30,44 +30,56 @@ const getSpeakerLabel = (speaker: string) => {
     return num !== undefined ? `Speaker ${parseInt(num) + 1}` : speaker;
 };
 
-const WordSpan = memo(({ word }: { word: TranscriptWord }) => {
-    const isHighlighted = useTranscriptStore((state) =>
-        state.currentTime >= word.start && state.currentTime <= word.end
-    );
-    const { setSeekRequest } = useTranscriptStore();
+function estimateWords(segment: TranscriptSegment): TranscriptWord[] {
+    const tokens = segment.text.match(/\S+/g) ?? [];
+    if (!tokens.length || !(segment.end > segment.start)) return [];
+    const step = (segment.end - segment.start) / tokens.length;
+    return tokens.map((word, index) => ({
+        word,
+        start: segment.start + index * step,
+        end: segment.start + (index + 1) * step,
+    }));
+}
 
-    return (
-        <button
-            type="button"
-            aria-label={`Seek to ${formatTime(word.start)}`}
-            className={`mr-0.5 inline rounded px-0.5 text-left transition-colors duration-75 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
-                isHighlighted ? "bg-primary text-primary-foreground" : "hover:bg-accent"
-            }`}
-            onClick={() => setSeekRequest(word.start)}
-        >
-            {word.word}
-        </button>
-    );
-});
-
-WordSpan.displayName = "WordSpan";
-
-function SegmentRow({
+const SegmentRow = memo(function SegmentRow({
     segment,
     isPaywalled,
 }: {
     segment: TranscriptSegment;
     isPaywalled: boolean;
 }) {
-    const { setSeekRequest } = useTranscriptStore();
-    const currentTime = useTranscriptStore((state) => state.currentTime);
-    const words = Array.isArray(segment.words) ? segment.words : [];
+    const row = useRef<HTMLElement>(null);
+    const setSeekRequest = useTranscriptStore((state) => state.setSeekRequest);
+    const estimated = !Array.isArray(segment.words) || !segment.words.length;
+    const words = useMemo(() => estimated ? estimateWords(segment) : segment.words, [estimated, segment]);
     const isUnknown = segment.speaker === "SPEAKER_UNKNOWN";
     const speakerLabel = getSpeakerLabel(segment.speaker);
-    const isActive = currentTime >= segment.start && currentTime < segment.end;
+    // Subscribe once per row, not once per word or to every animation frame.
+    const activeWord = useTranscriptStore(({ currentTime }) => {
+        if (currentTime < segment.start || currentTime >= segment.end) return null;
+        return words.findIndex(word => currentTime >= word.start && currentTime < word.end);
+    });
+    const isActive = activeWord !== null;
+
+    useEffect(() => {
+        const article = row.current;
+        if (!article || !isActive || isPaywalled) return;
+        const panel = article.closest<HTMLElement>("[data-transcript-scroll]");
+        if (!panel || panel.scrollHeight <= panel.clientHeight) return;
+        const target = article.querySelector('[aria-current="time"]') ?? article;
+        const bounds = target.getBoundingClientRect();
+        const viewport = panel.getBoundingClientRect();
+        // Avoid scrolling back to the start of a tall paragraph between words.
+        if (target === article && bounds.bottom > viewport.top && bounds.top < viewport.bottom) return;
+        const margin = panel.clientHeight * 0.15;
+        if (bounds.top >= viewport.top + margin && bounds.bottom <= viewport.bottom - margin) return;
+        const center = bounds.top + Math.min(bounds.height, panel.clientHeight) / 2;
+        panel.scrollTo({ top: panel.scrollTop + center - viewport.top - panel.clientHeight / 2 });
+    }, [activeWord, isActive, isPaywalled]);
 
     return (
         <article
+            ref={row}
             aria-current={isActive ? "true" : undefined}
             data-active={isActive ? "true" : "false"}
             className={`flex gap-3 border-b border-border py-4 last:border-none ${
@@ -106,7 +118,25 @@ function SegmentRow({
                 </div>
                 <p className="text-sm leading-relaxed text-foreground">
                     {words.length > 0 ? (
-                        words.map((w, i) => <WordSpan key={i} word={w} />)
+                        words.map((word, index) => {
+                            const label = `${estimated ? "Approximate seek" : "Seek"} to ${formatTime(word.start)}`;
+                            return (
+                                <button
+                                    key={index}
+                                    type="button"
+                                    disabled={isPaywalled}
+                                    aria-current={activeWord === index ? "time" : undefined}
+                                    aria-label={`${word.word} — ${label}`}
+                                    title={label}
+                                    onClick={() => setSeekRequest(word.start)}
+                                    className={`mr-0.5 inline cursor-pointer rounded px-0.5 text-left transition-colors duration-75 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
+                                        activeWord === index ? "bg-primary text-primary-foreground" : "hover:bg-accent hover:underline"
+                                    }`}
+                                >
+                                    {word.word}
+                                </button>
+                            );
+                        })
                     ) : (
                         segment.text
                     )}
@@ -114,7 +144,7 @@ function SegmentRow({
             </div>
         </article>
     );
-}
+});
 
 export function TranscriptViewer({
     segments,

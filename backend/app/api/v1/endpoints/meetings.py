@@ -2,7 +2,7 @@
 # Copyright (C) 2025-2026 Afeef Janjua
 from collections.abc import Mapping
 from datetime import datetime
-from typing import List, Any, Literal
+from typing import Annotated, List, Any, Literal
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
@@ -327,6 +327,7 @@ def read_meetings(
     limit: int = 100,
     group_id: int | None = Query(default=None, ge=1),
     current_user: User = Depends(deps.get_current_active_user),
+    q: Annotated[str | None, Query(max_length=120, description="Search titles, descriptions and summaries without AI")] = None,
 ) -> Any:
     """
     Retrieve meetings (without segments — use GET /{meeting_id} for full detail).
@@ -338,6 +339,7 @@ def read_meetings(
         skip=skip,
         limit=limit,
         group_id=group_id,
+        q=q,
     )
     meetings = []
     for row in rows:

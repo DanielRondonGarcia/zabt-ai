@@ -34,6 +34,8 @@ COPY frontend-2/ ./frontend-2/
 
 WORKDIR /app/frontend-2
 
+# The public release tag is inlined by Next.js at build time.
+ARG NEXT_PUBLIC_APP_VERSION
 RUN npm run build
 
 EXPOSE 3000

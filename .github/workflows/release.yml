@@ -384,6 +384,7 @@ jobs:
           context: "${{ matrix.context }}"
           file: "${{ matrix.file }}"
           target: "${{ matrix.target }}"
+          build-args: ${{ matrix.name == 'web' && format('NEXT_PUBLIC_APP_VERSION={0}', needs.prepare.outputs.tag) || '' }}
           push: true
           tags: "${{ steps.metadata.outputs.tags }}"
           labels: "${{ steps.metadata.outputs.labels }}"

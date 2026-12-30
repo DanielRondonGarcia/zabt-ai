@@ -9,7 +9,7 @@ import { fetchCurrentUser } from "@/app/lib/api";
 import { ProfileMenu } from "@/app/components/profile-menu";
 import { ThemeToggle } from "@/app/components/theme-toggle";
 import clsx from "clsx";
-import { Users } from "lucide-react";
+import { Tag, Users } from "lucide-react";
 
 // ── Icons ──────────────────────────────────────────────────────────────────────
 
@@ -135,9 +135,15 @@ export function Sidebar({ onNavClick }: SidebarProps) {
 
             <div className="flex-1" />
 
-            {/* Theme */}
-            <div className="px-3 py-3 border-t border-sidebar-border">
+            <div className="shrink-0 px-3 py-3 border-t border-sidebar-border">
                 <ThemeToggle />
+                <div className="mt-1 flex items-center gap-2.5 px-3 py-1 text-xs text-sidebar-foreground/70">
+                    <Tag className="size-4 shrink-0" aria-hidden="true" />
+                    <span>Version</span>
+                    <span className="ml-auto rounded-md bg-sidebar-foreground/5 px-1.5 py-0.5 font-mono tabular-nums">
+                        {process.env.NEXT_PUBLIC_APP_VERSION || "Development"}
+                    </span>
+                </div>
             </div>
         </aside>
     );
