@@ -275,7 +275,7 @@ def _parse_highlight_window(prompt: str, window: str):
 
 class GenericItem(BaseModel):
     title: str
-    summary: str
+    summary: str = Field(validation_alias=AliasChoices("summary", "resumen"))
     speakers: List[str] = Field(default_factory=list)
 
 class GenericOutput(BaseModel):
@@ -551,12 +551,13 @@ class MeetingIntelligenceService:
         outputs: list[dict] = []
         for index, window in enumerate(windows, start=1):
             label = f"Structured extraction window {index}/{len(windows)}"
+            window_prompt = prompt
             for attempt in (1, 2):
                 try:
                     response = _client.beta.chat.completions.parse(
                         model=settings.STRUCTURED_OUTPUT_MODEL or settings.OPENAI_MODEL,
                         messages=[
-                            {"role": "system", "content": prompt},
+                            {"role": "system", "content": window_prompt},
                             {"role": "user", "content": window},
                         ],
                         temperature=0.2,
@@ -564,6 +565,29 @@ class MeetingIntelligenceService:
                     )
                 except ValidationError as exc:
                     errors = exc.errors()
+                    if (
+                        pydantic_model is GenericOutput
+                        and exc.title == GenericOutput.__name__
+                        and errors
+                        and all(
+                            error["type"] == "missing"
+                            and len(error["loc"]) == 3
+                            and error["loc"][0] == "topics"
+                            and error["loc"][2] == "summary"
+                            for error in errors
+                        )
+                    ):
+                        if attempt == 1:
+                            window_prompt = (
+                                "Every topic requires a summary under the exact key 'summary'. "
+                                "Regenerate the complete object from the transcript.\n" + prompt
+                            )
+                            logger.warning("%s: missing topic summary; retrying once", label)
+                            continue
+                        raise ValueError(
+                            f"{label}: A topic summary was missing after two attempts. "
+                            "Select Resume processing to retry with the saved transcript."
+                        ) from None
                     if exc.title != pydantic_model.__name__ or len(errors) != 1 or errors[0]["type"] != "json_invalid":
                         raise
                     raw = errors[0].get("input")

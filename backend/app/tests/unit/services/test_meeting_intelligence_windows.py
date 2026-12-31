@@ -434,6 +434,48 @@ def test_structured_extraction_retries_only_the_window_with_malformed_json(monke
     assert "".join(r["messages"][1]["content"] for r in requests[:2]) == transcript
 
 
+@pytest.mark.parametrize("case", ["localized", "retry", "exhausted", "canonical"])
+def test_generic_topic_summary(monkeypatch, case):
+    requests = []
+
+    def parse(**kwargs):
+        requests.append(kwargs["messages"])
+        topic = {"title": "private topic"}
+        if case == "localized":
+            topic["resumen"] = "Second topic"
+        elif case == "canonical":
+            topic.update(summary="Second topic", resumen="ignored")
+        elif case == "retry" and len(requests) == 3:
+            topic["summary"] = "Second topic"
+        payload = (
+            {"summary": "First", "topics": [{"title": "A", "summary": "Saved"}]}
+            if len(requests) == 1 else
+            {"summary": "Second", "topics": [{"title": "B", "summary": "First topic"}, topic]}
+        )
+        return _response(kwargs["response_format"].model_validate(payload).model_dump())
+
+    monkeypatch.setattr(meeting_intelligence._client.beta.chat.completions, "parse", parse)
+    extract = meeting_intelligence.intelligence_service.extract_structured_output
+    transcript = "word " * 1000
+    if case == "exhausted":
+        with pytest.raises(ValueError, match="Resume processing") as error:
+            extract(transcript, "generic")
+        assert "private topic" not in str(error.value)
+        assert "2/2" in str(error.value)
+    else:
+        result = extract(transcript, "generic")
+        assert result["summary"] == "First\n\nSecond"
+        assert [t["summary"] for t in result["topics"]] == ["Saved", "First topic", "Second topic"]
+        assert "resumen" not in result["topics"][-1]
+    assert "".join(messages[1]["content"] for messages in requests[:2]) == transcript
+    if case in ("retry", "exhausted"):
+        assert len(requests) == 3
+        assert requests[1][1] == requests[2][1]
+        assert "summary" in requests[2][0]["content"]
+    else:
+        assert len(requests) == 2
+
+
 @pytest.mark.parametrize("empty_choice", [False, True])
 def test_structured_extraction_retries_only_the_empty_window(monkeypatch, empty_choice):
     requests = []
