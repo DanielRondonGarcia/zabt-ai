@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlmodel import Session, create_engine
 
-from app.models import Meeting
+from app.models import Group, GroupMembership, Meeting, MeetingMembership
 from app.services import meeting as service
 
 
@@ -26,7 +26,8 @@ def listing(monkeypatch):
     def sqlite_functions(connection, _):
         connection.create_function("translate", 3, lambda s, a, b: s.translate(str.maketrans(a, b)))
 
-    Meeting.__table__.create(db)
+    for model in (Group, GroupMembership, Meeting, MeetingMembership):
+        model.__table__.create(db)
     monkeypatch.setattr(service, "engine", db)
     with Session(db) as session:
         session.add_all(
