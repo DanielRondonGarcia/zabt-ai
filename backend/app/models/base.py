@@ -213,6 +213,22 @@ class GroupMembership(SQLModel, table=True):
     user: Optional[User] = Relationship(back_populates="group_memberships")
 
 
+class MeetingMembership(SQLModel, table=True):
+    """An account grant that confers no rights on the meeting's group."""
+
+    __tablename__ = "meetingmembership"
+    __table_args__ = (
+        CheckConstraint("role IN ('viewer', 'editor')", name="ck_meetingmembership_role"),
+        Index("ix_meetingmembership_user_meeting", "user_id", "meeting_id"),
+    )
+    meeting_id: int = Field(primary_key=True, foreign_key="meeting.id", ondelete="CASCADE")
+    user_id: int = Field(primary_key=True, foreign_key="user.id", ondelete="CASCADE")
+    role: GroupMemberRole = Field(
+        default=GroupMemberRole.VIEWER,
+        sa_column=Column(String(16), nullable=False),
+    )
+
+
 class GroupMemberRead(SQLModel):
     user_id: int
     email: str
@@ -441,6 +457,9 @@ class MeetingRead(MeetingBase):
     visual_breakdown_completed_at: Optional[datetime] = None
     # Server-computed capabilities keep shared meeting UI state aligned with
     # the current owner/editor/viewer authorization decision.
+    can_manage_access: bool = False
+    shared_with_me: bool = False
+    can_edit_content: bool = False
     can_edit: bool = False
     can_delete: bool = False
     can_share_email: bool = False

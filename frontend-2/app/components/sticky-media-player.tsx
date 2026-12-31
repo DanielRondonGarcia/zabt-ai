@@ -9,6 +9,7 @@ import { AudioLines, Download, Pause, Play, RotateCcw } from "lucide-react";
 
 interface StickyMediaPlayerProps {
     meeting: Meeting;
+    initialSeconds?: number;
 }
 
 const MEDIA_ERROR_MESSAGE = "This media could not be loaded. Transcript seeking is still available.";
@@ -31,7 +32,7 @@ const getDownloadFilename = (title: string, mediaSrc: string | undefined) => {
     return `${safeTitle}.${extension}`;
 };
 
-export function StickyMediaPlayer({ meeting }: StickyMediaPlayerProps) {
+export function StickyMediaPlayer({ meeting, initialSeconds }: StickyMediaPlayerProps) {
     const mediaRef = useRef<HTMLMediaElement>(null);
     const rafRef = useRef<number | null>(null);
     const setMediaRef = useCallback((element: HTMLMediaElement | null) => {
@@ -116,10 +117,18 @@ export function StickyMediaPlayer({ meeting }: StickyMediaPlayerProps) {
             setIsMediaLoading(true);
             setMediaError(null);
         };
+        // A chat citation mounts a new player. Apply it after the mount reset
+        // and only once, when the browser knows the recording's duration.
+        let pendingStart = initialSeconds;
         const handleLoadedMetadata = () => {
             setIsMediaLoading(false);
             if (Number.isFinite(media.duration) && media.duration > 0) {
                 setDuration(media.duration);
+                if (pendingStart !== undefined) {
+                    media.currentTime = Math.min(media.duration, Math.max(0, pendingStart));
+                    setCurrentTime(media.currentTime);
+                    pendingStart = undefined;
+                }
             }
         };
         const handlePlay = () => {
@@ -168,6 +177,7 @@ export function StickyMediaPlayer({ meeting }: StickyMediaPlayerProps) {
         };
     }, [
         mediaKey,
+        initialSeconds,
         reset,
         setCurrentTime,
         setDuration,

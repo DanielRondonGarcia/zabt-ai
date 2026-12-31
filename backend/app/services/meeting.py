@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import List, Optional
 from fastapi import HTTPException, status
-from sqlalchemy import delete, func
+from sqlalchemy import delete, func, or_
 from sqlmodel import Session, select
 from sqlalchemy.orm import selectinload
 from app.models import (
@@ -14,6 +14,7 @@ from app.models import (
     GroupMembership,
     Meeting,
     MeetingCreate,
+    MeetingMembership,
     MeetingProcessingRun,
     TranscriptSegment,
     TranscriptionType,
@@ -112,9 +113,11 @@ class MeetingService(BaseService):
 
             owner_id, group_id = metadata
             if owner_id != user_id:
-                if group_id is None:
-                    return None
-                self._require_group_access_in_session(session, group_id, user_id)
+                direct = session.get(MeetingMembership, (meeting_id, user_id))
+                if direct is None:
+                    if group_id is None:
+                        return None
+                    self._require_group_access_in_session(session, group_id, user_id)
 
             statement = (
                 select(Meeting)
@@ -183,6 +186,18 @@ class MeetingService(BaseService):
         self._require_editor_in_session(session, meeting, user_id)
         return meeting
 
+    def require_content_editor_in_session(
+        self, session: Session, meeting_id: int, user_id: int
+    ) -> Meeting:
+        meeting = session.get(Meeting, meeting_id)
+        if meeting is None:
+            raise HTTPException(status_code=404, detail="Meeting not found")
+        grant = session.get(MeetingMembership, (meeting_id, user_id))
+        if grant is not None and grant.role == GroupMemberRole.EDITOR.value:
+            return meeting
+        self._require_editor_in_session(session, meeting, user_id)
+        return meeting
+
     def require_editor_for_user(self, meeting_id: int, user_id: int) -> Meeting:
         """Revalidate editor access against current membership state."""
 
@@ -223,11 +238,19 @@ class MeetingService(BaseService):
                 Meeting.youtube_channel,
                 Meeting.summary_edited,
                 Meeting.visual_breakdown_status,
+                MeetingMembership.role.label("direct_role"),
+                Group.owner_id.label("group_owner_id"),
+                GroupMembership.role.label("group_role"),
                 func.substr(Meeting.summary_text, 1, 300).label("summary_text"),
             ]
-            statement = select(*light_cols)
+            statement = (
+                select(*light_cols)
+                .outerjoin(MeetingMembership, (MeetingMembership.meeting_id == Meeting.id) & (MeetingMembership.user_id == owner_id))
+                .outerjoin(Group, Group.id == Meeting.group_id)
+                .outerjoin(GroupMembership, (GroupMembership.group_id == Meeting.group_id) & (GroupMembership.user_id == owner_id))
+            )
             if group_id is None:
-                statement = statement.where(Meeting.owner_id == owner_id)
+                statement = statement.where(or_(Meeting.owner_id == owner_id, MeetingMembership.user_id == owner_id))
             else:
                 statement = statement.where(Meeting.group_id == group_id)
             if q and q.strip():
@@ -1163,7 +1186,7 @@ class MeetingService(BaseService):
         """Persist a summary only after an in-transaction editor check."""
 
         with Session(engine) as session:
-            meeting = self.require_editor_in_session(session, meeting_id, user_id)
+            meeting = self.require_content_editor_in_session(session, meeting_id, user_id)
             if meeting.original_summary_text is None and meeting.summary_text is not None:
                 meeting.original_summary_text = meeting.summary_text
             meeting.summary_text = summary_text
@@ -1194,7 +1217,7 @@ class MeetingService(BaseService):
         """Restore a summary only after an in-transaction editor check."""
 
         with Session(engine) as session:
-            meeting = self.require_editor_in_session(session, meeting_id, user_id)
+            meeting = self.require_content_editor_in_session(session, meeting_id, user_id)
             if meeting.original_summary_text is None:
                 return None
             meeting.summary_text = meeting.original_summary_text

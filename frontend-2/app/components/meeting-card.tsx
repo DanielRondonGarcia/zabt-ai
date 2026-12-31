@@ -32,6 +32,7 @@ export function MeetingCard({ meeting, onDelete }: MeetingCardProps) {
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium text-stone-900 truncate">{meeting.title}</p>
         <p className="text-xs text-stone-400 mt-1">{date}</p>
+        {meeting.shared_with_me && <span className="text-xs font-medium text-primary">Shared with me</span>}
       </div>
 
       <div className="flex items-center gap-3 shrink-0">
@@ -41,7 +42,7 @@ export function MeetingCard({ meeting, onDelete }: MeetingCardProps) {
             View
           </Button>
         </Link>
-        <Button
+        {meeting.can_delete !== false && <Button
           variant="ghost"
           size="icon"
           onClick={handleDelete}
@@ -49,7 +50,7 @@ export function MeetingCard({ meeting, onDelete }: MeetingCardProps) {
           title="Delete meeting"
         >
           <Trash2 className="size-4" />
-        </Button>
+        </Button>}
       </div>
     </div>
   );

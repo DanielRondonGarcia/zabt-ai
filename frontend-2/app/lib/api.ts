@@ -3,7 +3,7 @@
 import axios, { type InternalAxiosRequestConfig } from "axios";
 import { createApiClient } from "@zabt/shared";
 import type {
-  Meeting,
+  Meeting as SharedMeeting,
   MeetingHighlight,
   MeetingList,
   MeetingStatus,
@@ -21,7 +21,6 @@ import type {
 
 // Re-export for internal consumers that import from @/app/lib/api
 export type {
-  Meeting,
   MeetingHighlight,
   MeetingList,
   MeetingStatus,
@@ -35,6 +34,12 @@ export type {
   User,
   VisualBreakdownResponse,
   VisualBreakdownStatus,
+};
+
+export type Meeting = SharedMeeting & {
+  shared_with_me?: boolean;
+  can_manage_access?: boolean;
+  can_edit_content?: boolean;
 };
 
 const DEFAULT_API_URL = "http://localhost:8000/api/v1";
@@ -404,6 +409,7 @@ export interface AIChatSource {
   chunk_index: number;
   score: number;
   text: string;
+  start_seconds?: number | null;
 }
 
 export type AIChatEvidenceStatus = "available" | "insufficient" | "not_required";
@@ -692,6 +698,32 @@ export const assignMeetingGroup = async (
   );
   return data;
 };
+
+export type MeetingAccessRole = "viewer" | "editor";
+export interface MeetingMember { user_id: number; email: string; role: MeetingAccessRole }
+export const listMeetingMembers = async (meetingId: number): Promise<MeetingMember[]> =>
+  (await apiClient.get<MeetingMember[]>(`/meetings/${meetingId}/members`)).data;
+export const saveMeetingMember = async (meetingId: number, email: string, role: MeetingAccessRole): Promise<MeetingMember> =>
+  (await apiClient.put<MeetingMember>(`/meetings/${meetingId}/members`, { email, role })).data;
+export const removeMeetingMember = async (meetingId: number, userId: number): Promise<void> => {
+  await apiClient.delete(`/meetings/${meetingId}/members/${userId}`);
+};
+
+export interface MeetingChatSummary extends Omit<AIChatConversationSummary, "group_id"> {
+  group_id?: null;
+  meeting_id: number;
+}
+export interface MeetingChatDetail extends MeetingChatSummary { messages: AIChatMessage[] }
+export interface MeetingChatResponse extends Omit<AIChatResponse, "group_id"> {
+  group_id?: null;
+  meeting_id: number;
+}
+export const listMeetingChats = async (meetingId: number): Promise<MeetingChatSummary[]> =>
+  (await apiClient.get<MeetingChatSummary[]>("/ai-chat/conversations", { params: { meeting_id: meetingId } })).data;
+export const getMeetingChat = async (conversationId: number): Promise<MeetingChatDetail> =>
+  (await apiClient.get<MeetingChatDetail>(`/ai-chat/conversations/${conversationId}`)).data;
+export const askMeetingChat = async (payload: { meeting_id: number; message: string; conversation_id?: number }): Promise<MeetingChatResponse> =>
+  (await apiClient.post<MeetingChatResponse>("/ai-chat/", payload)).data;
 
 export interface MeetingReindexResponse {
   status: "accepted";
