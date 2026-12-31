@@ -20,6 +20,8 @@ import { TemplateSelector } from "@/app/components/template-selector";
 import { Spinner } from "@/app/components/ui/spinner";
 import { SummaryEditor } from "@/app/components/summary-editor";
 import { exportPdf } from "@/app/lib/api";
+import { MeetingAccessDialog } from "@/app/components/meeting-access-dialog";
+import { MeetingChat } from "@/app/components/meeting-chat";
 import { ShareEmailDialog } from "@/app/components/share-email-dialog";
 import { ActionItemsList } from "@/app/components/action-items-list";
 import { KeyQuestionsList } from "@/app/components/key-questions-list";
@@ -145,11 +147,13 @@ export default function MeetingDetailPage({
   const [meeting, setMeeting] = useState<Meeting | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"summary" | "transcript" | "structured">("summary");
+  const [activeTab, setActiveTab] = useState<"summary" | "transcript" | "structured" | "chat">("summary");
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [showShareDialog, setShowShareDialog] = useState(false);
+  const [showAccessDialog, setShowAccessDialog] = useState(false);
+  const [chatSeek, setChatSeek] = useState<{ meetingId: number; seconds: number } | null>(null);
   const [reTranscribeOpen, setReTranscribeOpen] = useState(false);
   const [langCatalog, setLangCatalog] = useState<LanguageEntry[]>([]);
   const [groups, setGroups] = useState<GroupSummary[]>([]);
@@ -205,6 +209,7 @@ export default function MeetingDetailPage({
       && (meeting.audio_url || meeting.file_path)
   );
   const canEditMeeting = meeting?.can_edit === true;
+  const canEditContent = meeting?.can_edit_content === true || canEditMeeting;
   const canShareMeeting = meeting?.can_share_email === true;
   const canReTranscribeMeeting = meeting?.can_retranscribe === true;
   const canReprocessMeeting = meeting?.can_reprocess === true;
@@ -249,6 +254,7 @@ export default function MeetingDetailPage({
       resetTranscriptMedia(null);
     }
   }, [resetTranscriptMedia, shouldMountMediaPlayer]);
+
 
   const handleMeetingTypeChange = async (newType: MeetingType) => {
     if (!meeting) return;
@@ -647,6 +653,7 @@ export default function MeetingDetailPage({
               />
             </div>
           </div>
+          {meeting.can_manage_access && <Button type="button" variant="outline" size="sm" onClick={() => setShowAccessDialog(true)}>Manage access</Button>}
           {canEditMeeting && !isActive && !groupReindexPending && (
             <div className="flex flex-col items-end gap-1">
               <Button
@@ -814,7 +821,8 @@ export default function MeetingDetailPage({
         <Tabs
           value={activeTab}
           onValueChange={(value) => {
-            setActiveTab(value as "summary" | "transcript" | "structured");
+            setChatSeek(null);
+            setActiveTab(value as "summary" | "transcript" | "structured" | "chat");
             if (value === "summary" && !summaryViewedFiredRef.current && meeting) {
               posthog?.capture('summary_viewed', { meeting_id: meeting.id });
               summaryViewedFiredRef.current = true;
@@ -825,6 +833,7 @@ export default function MeetingDetailPage({
             <TabsTrigger value="summary">Summary</TabsTrigger>
             <TabsTrigger value="transcript">Transcript</TabsTrigger>
             <TabsTrigger value="structured">Structured Output</TabsTrigger>
+            <TabsTrigger value="chat">AI Chat</TabsTrigger>
           </TabsList>
         </Tabs>
       </div>
@@ -834,13 +843,23 @@ export default function MeetingDetailPage({
         <div className="px-6 py-6 space-y-4">
           <MeetingProcessingAuditCard audit={processingAudit} loading={processingAuditLoading} />
 
+          {activeTab === "chat" && meeting.id === Number(id) && (
+            <MeetingChat key={meeting.id} meetingId={meeting.id}
+              canSeek={Boolean(meeting.status === "completed" && meeting.segments?.length && (meeting.audio_url || meeting.file_path))}
+              onSeek={(seconds) => {
+                setChatSeek({ meetingId: meeting.id, seconds });
+                setActiveTab("transcript");
+              }}
+            />
+          )}
+
           {/* Summary Tab Content */}
           {activeTab === "summary" && (
             <div className="space-y-4">
               {/* Summary Toolbar — uniform bar with all actions */}
               {meeting.status === "completed" && !isEditing && !showOriginal && (
                 <div className="flex items-center gap-1 rounded-lg bg-muted/50 border border-border px-1.5 py-1">
-                   {canEditMeeting && <Button variant="ghost" size="sm" onClick={() => setIsEditing(true)} disabled={isActive}>
+                   {canEditContent && <Button variant="ghost" size="sm" onClick={() => setIsEditing(true)} disabled={isActive}>
                      <Pencil className="size-3.5" />
                      Edit
                    </Button>}
@@ -921,7 +940,7 @@ export default function MeetingDetailPage({
               )}
 
               {/* Editor or read-only content */}
-              {isEditing && canEditMeeting ? (
+              {isEditing && canEditContent ? (
                 <SummaryEditor
                   initialContent={meeting.summary_text ?? ""}
                   onSave={handleSaveSummary}
@@ -1125,7 +1144,11 @@ export default function MeetingDetailPage({
                       <h2 id="meeting-recording-heading" className="text-lg font-semibold text-foreground">Recording</h2>
                       <p className="mt-1 text-sm text-muted-foreground">Follow the transcript while you watch or listen.</p>
                     </div>
-                    <StickyMediaPlayer key={mediaIdentity} meeting={meeting} />
+                    <StickyMediaPlayer
+                      key={mediaIdentity}
+                      meeting={meeting}
+                      initialSeconds={chatSeek?.meetingId === meeting.id ? chatSeek.seconds : undefined}
+                    />
                   </section>
                 )}
 
@@ -1234,6 +1257,8 @@ export default function MeetingDetailPage({
         </div>
 
       </div>
+
+      {meeting.can_manage_access && showAccessDialog && <MeetingAccessDialog key={meeting.id} meetingId={meeting.id} open={showAccessDialog} onOpenChange={setShowAccessDialog} />}
 
       {/* Share via Email Dialog */}
       <ShareEmailDialog

@@ -176,9 +176,10 @@ class AIChatService:
     def chat(
         self,
         *,
-        group_id: int,
+        group_id: int | None = None,
         user_id: int,
         message: str,
+        meeting_id: int | None = None,
         limit: int = 8,
         conversation_id: int | None = None,
         history: list[dict[str, Any]] | None = None,
@@ -194,22 +195,28 @@ class AIChatService:
         one is created from the first message. The retrieval query is always the
         current message only; memory never widens retrieval.
         """
+        if (group_id is None) == (meeting_id is None):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Exactly one scope is required.")
         conversation = None
         if conversation_id is not None:
             conversation = self.conversation_service.get_owned(conversation_id, user_id)
-            if conversation.group_id != group_id:
+            if conversation.group_id != group_id or getattr(conversation, "meeting_id", None) != meeting_id:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=_CONVERSATION_GROUP_MISMATCH,
                 )
 
-        retrieved_sources = self.retrieval_service.search(
-            group_id=group_id,
-            user_id=user_id,
-            query=message,
-            limit=limit,
-        )
-        group_introduction = self._get_group_introduction(group_id, user_id)
+        if meeting_id is not None:
+            retrieved_sources = self.retrieval_service.search_meeting(
+                meeting_id=meeting_id, user_id=user_id, query=message, limit=limit
+            )
+            retrieved_sources = [source for source in retrieved_sources if source.get("meeting_id") == meeting_id]
+            group_introduction = None
+        else:
+            retrieved_sources = self.retrieval_service.search(
+                group_id=group_id, user_id=user_id, query=message, limit=limit
+            )
+            group_introduction = self._get_group_introduction(group_id, user_id)
         casual = _is_casual_message(message)
         sources = [] if casual else retrieved_sources
         context_introduction = None if casual else group_introduction
@@ -229,7 +236,10 @@ class AIChatService:
             evidence_status = "not_required" if casual else "available"
 
         if conversation is None:
-            conversation = self.conversation_service.create(user_id, group_id, message)
+            if meeting_id is None:
+                conversation = self.conversation_service.create(user_id, group_id, message)
+            else:
+                conversation = self.conversation_service.create(user_id, None, message, meeting_id=meeting_id)
         self.conversation_service.append_turn(
             conversation.id,
             user_message=message,
@@ -241,6 +251,7 @@ class AIChatService:
         return {
             "conversation_id": conversation.id,
             "group_id": group_id,
+            **({"meeting_id": meeting_id} if meeting_id is not None else {}),
             "answer": answer,
             "sources": sources,
             "evidence_status": evidence_status,

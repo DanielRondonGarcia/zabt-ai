@@ -24,10 +24,11 @@ from app.models.ai_chat import (
 )
 from app.services.base import BaseService
 from app.services.group import group_service as default_group_service
+from app.services.meeting import meeting_service as default_meeting_service
 
 DEFAULT_MEMORY_MAX_TURNS = 6
 DEFAULT_MEMORY_MAX_CHARS = 4000
-_SOURCE_KEYS = ("meeting_id", "kind", "chunk_index", "score", "text")
+_SOURCE_KEYS = ("meeting_id", "kind", "chunk_index", "score", "text", "start_seconds")
 _TITLE_ELLIPSIS = "…"
 
 
@@ -93,9 +94,11 @@ class AIChatConversationService(BaseService):
         *,
         session_factory: Callable[[], Session] | None = None,
         group_service=default_group_service,
+        meeting_service=default_meeting_service,
     ):
         self._session_factory = session_factory or (lambda: Session(engine))
         self.group_service = group_service
+        self.meeting_service = meeting_service
 
     def _session(self) -> Session:
         return self._session_factory()
@@ -109,7 +112,11 @@ class AIChatConversationService(BaseService):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
         # Ownership is not sufficient for a conversation whose group access was
         # revoked after the conversation was created.
-        self.group_service.get_accessible(conversation.group_id, owner_id)
+        if conversation.meeting_id is not None:
+            if self.meeting_service.get_meeting_for_access(conversation.meeting_id, owner_id) is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found.")
+        else:
+            self.group_service.get_accessible(conversation.group_id, owner_id)
         return conversation
 
     def list_for_group(self, owner_id: int, group_id: int) -> list[AIChatConversationSummary]:
@@ -125,6 +132,18 @@ class AIChatConversationService(BaseService):
             )
             rows = session.exec(statement).all()
             return [self._to_summary(conversation, int(count)) for conversation, count in rows]
+
+    def list_for_meeting(self, owner_id: int, meeting_id: int) -> list[AIChatConversationSummary]:
+        if self.meeting_service.get_meeting_for_access(meeting_id, owner_id) is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting not found.")
+        with self._session() as session:
+            count_column = func.count(AIChatMessage.id).label("message_count")
+            statement = (select(AIChatConversation, count_column)
+                .outerjoin(AIChatMessage, AIChatMessage.conversation_id == AIChatConversation.id)
+                .where(AIChatConversation.owner_id == owner_id, AIChatConversation.meeting_id == meeting_id)
+                .group_by(AIChatConversation.id)
+                .order_by(AIChatConversation.updated_at.desc(), AIChatConversation.id.desc()))
+            return [self._to_summary(conversation, int(count)) for conversation, count in session.exec(statement).all()]
 
     def get_owned(self, conversation_id: int, owner_id: int) -> AIChatConversation:
         with self._session() as session:
@@ -144,10 +163,11 @@ class AIChatConversationService(BaseService):
                 messages=[AIChatMessageRead.model_validate(message) for message in messages],
             )
 
-    def create(self, owner_id: int, group_id: int, first_message: str) -> AIChatConversation:
+    def create(self, owner_id: int, group_id: int | None, first_message: str, *, meeting_id: int | None = None) -> AIChatConversation:
         conversation = AIChatConversation(
             owner_id=owner_id,
             group_id=group_id,
+            meeting_id=meeting_id,
             title=derive_conversation_title(first_message),
         )
         with self._session() as session:
@@ -228,6 +248,7 @@ class AIChatConversationService(BaseService):
         return AIChatConversationSummary(
             id=conversation.id,
             group_id=conversation.group_id,
+            meeting_id=conversation.meeting_id,
             title=conversation.title,
             created_at=conversation.created_at,
             updated_at=conversation.updated_at,

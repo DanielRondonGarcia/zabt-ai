@@ -422,3 +422,49 @@ def test_detail_and_delete_recheck_revoked_group_access(
     assert detail.status_code == 403, detail.text
     assert deleted.status_code == 403, deleted.text
     assert conversations.calls == [("authorize", 3, 5), ("authorize", 3, 5)]
+
+
+def test_meeting_http_scope_history_and_revocation(monkeypatch):
+    from app.api.v1.endpoints import ai_chat
+
+    app = FastAPI()
+    app.include_router(ai_chat.router, prefix="/ai-chat")
+    app.dependency_overrides[deps.get_current_active_user] = lambda: User(id=1, email="person@example.com")
+    state = SimpleNamespace(allowed=True, calls=[])
+
+    class Conversations:
+        def list_for_meeting(self, owner_id, meeting_id):
+            state.calls.append((owner_id, meeting_id))
+            if not state.allowed:
+                raise HTTPException(status_code=404)
+            return []
+
+        def get_owned(self, conversation_id, user_id):
+            if not state.allowed:
+                raise HTTPException(status_code=404)
+            return SimpleNamespace(group_id=None, meeting_id=7)
+
+        def get_detail(self, conversation_id, user_id):
+            raise AssertionError("revoked detail must not be loaded")
+
+        def delete(self, conversation_id, user_id):
+            raise AssertionError("revoked conversation must not be deleted")
+
+    class Chat:
+        def chat(self, **kwargs):
+            assert kwargs["meeting_id"] == 7 and kwargs["group_id"] is None
+            return {"conversation_id": 3, "meeting_id": 7, "answer": "answer", "sources": [], "evidence_status": "insufficient"}
+
+    monkeypatch.setattr(ai_chat, "ai_chat_conversation_service", Conversations())
+    monkeypatch.setattr(ai_chat, "ai_chat_service", Chat())
+    with TestClient(app) as client:
+        response = client.post("/ai-chat/", json={"meeting_id": 7, "message": "question"})
+        assert response.status_code == 200 and response.json()["meeting_id"] == 7
+        assert client.post("/ai-chat/", json={"meeting_id": 7, "group_id": 2, "message": "question"}).status_code == 422
+        assert client.get("/ai-chat/conversations", params={"meeting_id": 7}).status_code == 200
+        assert state.calls == [(1, 7)]
+        assert client.get("/ai-chat/conversations", params={"meeting_id": 7, "group_id": 2}).status_code == 422
+        state.allowed = False
+        assert client.get("/ai-chat/conversations", params={"meeting_id": 7}).status_code == 404
+        assert client.get("/ai-chat/conversations/3").status_code == 404
+        assert client.delete("/ai-chat/conversations/3").status_code == 404

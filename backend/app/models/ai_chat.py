@@ -5,7 +5,7 @@
 from datetime import datetime
 from typing import Any, List, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy import JSON, CheckConstraint, Column, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, Relationship, SQLModel
@@ -79,6 +79,7 @@ class AIChatSourceRead(BaseModel):
     chunk_index: int
     score: float
     text: str
+    start_seconds: Optional[float] = PydanticField(default=None, exclude_if=lambda value: value is None)
 
 
 class AIChatMessageRead(BaseModel):
@@ -96,7 +97,8 @@ class AIChatConversationSummary(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    group_id: int
+    group_id: Optional[int] = PydanticField(default=None, exclude_if=lambda value: value is None)
+    meeting_id: Optional[int] = PydanticField(default=None, exclude_if=lambda value: value is None)
     title: str
     created_at: datetime
     updated_at: datetime
