@@ -172,15 +172,18 @@ class QdrantVectorStoreClient:
         embedding: list[float],
         *,
         owner_id: int | None = None,
-        group_id: int,
+        group_id: int | None = None,
+        meeting_id: int | None = None,
         kinds: list[str] | None = None,
         limit: int = 10,
     ) -> list[dict[str, Any]]:
-        """Search with a mandatory group boundary and optional owner filter."""
-        if group_id is None:
+        """Search within one explicit group or meeting boundary."""
+        if group_id is None and meeting_id is None:
             raise ValueError("group_id is required for vector search")
+        if group_id is not None and meeting_id is not None:
+            raise ValueError("exactly one scope is required for vector search")
         self.ensure_collection()
-        query_filter = self._filter(owner_id, group_id, None, kinds=kinds)
+        query_filter = self._filter(owner_id, group_id, meeting_id, kinds=kinds)
         if hasattr(self.client, "search"):
             results = self.client.search(
                 collection_name=self.active_collection,
