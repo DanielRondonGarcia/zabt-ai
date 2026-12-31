@@ -142,10 +142,11 @@ function MeetingFeedCard({ meeting, onDelete }: { meeting: Meeting; onDelete: (i
                             <p className="text-sm font-semibold text-stone-900 truncate flex-1">
                                 {meeting.title}
                             </p>
+                            {meeting.shared_with_me && <span className="rounded-full bg-primary/10 px-2 py-1 text-xs font-medium text-primary">Shared with me</span>}
                             {/* Right area: StatusBadge + menu */}
                             <div className="flex items-center gap-2 flex-shrink-0">
                                 <StatusBadge status={meeting.status} subStatus={meeting.sub_status} />
-                                {!isProcessing && (
+                                {!isProcessing && meeting.can_delete !== false && (
                                     <DropdownMenu>
                                         <DropdownMenuTrigger
                                             render={<button className="p-1 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors" />}
