@@ -3,7 +3,7 @@
 "use client";
 
 import Link from "next/link";
-import { FolderOpen, Loader2, RefreshCw } from "lucide-react";
+import { ChevronDown, FolderOpen, Loader2, RefreshCw } from "lucide-react";
 import type { GroupSummary } from "@/app/lib/api";
 
 interface MeetingGroupSelectorProps {
@@ -38,21 +38,24 @@ export function MeetingGroupSelector({
         Group
       </label>
       <div className="flex min-w-0 items-center gap-2">
-        <select
-          id="meeting-group"
-          aria-label="Meeting group"
-          value={value ?? ""}
-          onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}
-          disabled={loading || saving || retrying || !editable}
-          className="h-7 max-w-56 rounded-lg border border-border bg-background px-2 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <option value="">No group</option>
-          {groups.map((group) => (
-            <option key={group.id} value={group.id}>
-              {group.name}
-            </option>
-          ))}
-        </select>
+        <div className="relative min-w-0">
+          <select
+            id="meeting-group"
+            aria-label="Meeting group"
+            value={value ?? ""}
+            onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}
+            disabled={loading || saving || retrying || !editable}
+            className="h-8 max-w-56 appearance-none truncate rounded-lg border border-border bg-background pl-3 pr-8 text-xs text-foreground outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <option value="">No group</option>
+            {groups.map((group) => (
+              <option key={group.id} value={group.id}>
+                {group.name}
+              </option>
+            ))}
+          </select>
+          <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        </div>
         {(saving || retrying) && <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-label={retrying ? "Refreshing meeting index" : "Saving group"} />}
         {groups.length === 0 && !loading && editable && (
           <Link href="/groups" className="text-xs font-medium text-primary hover:underline">
