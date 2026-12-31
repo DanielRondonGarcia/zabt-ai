@@ -457,6 +457,9 @@ class MeetingRead(MeetingBase):
     visual_breakdown_completed_at: Optional[datetime] = None
     # Server-computed capabilities keep shared meeting UI state aligned with
     # the current owner/editor/viewer authorization decision.
+    can_manage_access: bool = False
+    shared_with_me: bool = False
+    can_edit_content: bool = False
     can_edit: bool = False
     can_delete: bool = False
     can_share_email: bool = False

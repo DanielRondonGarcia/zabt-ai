@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from sqlmodel import Session, select as sqlmodel_select
+from sqlalchemy import func
 
 from app.db.engine import engine
 
@@ -14,7 +15,7 @@ from app.api import deps
 from app.models import (
     Meeting, MeetingCreate, MeetingRead, MeetingSummaryUpdate, User,
     TranscriptSegment, TranscriptSegmentRead, TranscriptWordRead, SpeakerBreakdown,
-    VisualSegment,
+    VisualSegment, MeetingMembership, Group, GroupMembership, GroupMemberRole,
     TranscriptionType,
     EmailShareCreate, EmailShareRead, IntegrationProvider,
     MeetingProcessingAuditRead,
@@ -97,33 +98,38 @@ def _signed_download_url(
     raise RuntimeError("Storage provider cannot generate a signed URL")
 
 
-def _meeting_capabilities(meeting: Meeting, user_id: int | None) -> dict[str, bool]:
-    capabilities = {
-        "can_edit": False,
-        "can_delete": False,
-        "can_share_email": False,
-        "can_retranscribe": False,
-        "can_reprocess": False,
-        "can_request_visual_breakdown": False,
+def _capabilities(owner: bool, group_editor: bool, direct_role: str | None) -> dict[str, bool]:
+    editor = owner or group_editor
+    return {
+        "can_edit": editor,
+        "can_delete": owner,
+        "can_share_email": owner,
+        "can_retranscribe": editor,
+        "can_reprocess": editor,
+        "can_request_visual_breakdown": editor,
+        "can_manage_access": owner,
+        "shared_with_me": not owner and direct_role is not None,
+        "can_edit_content": editor or direct_role == "editor",
     }
+
+
+def _meeting_capabilities(meeting: Meeting, user_id: int | None) -> dict[str, bool]:
     if user_id is None:
-        return capabilities
-
-    if meeting.owner_id == user_id:
-        return {key: True for key in capabilities}
-
-    if meeting.group_id is None:
-        return capabilities
-
-    access = group_service.get_access(meeting.group_id, user_id)
-    if access.role in {"editor", "owner"}:
-        capabilities.update(
-            can_edit=True,
-            can_retranscribe=True,
-            can_reprocess=True,
-            can_request_visual_breakdown=True,
+        return _capabilities(False, False, None)
+    with Session(engine) as session:
+        direct = session.get(MeetingMembership, (meeting.id, user_id))
+        group = session.get(Group, meeting.group_id) if meeting.group_id else None
+        group_member = session.exec(
+            sqlmodel_select(GroupMembership).where(
+                GroupMembership.group_id == meeting.group_id,
+                GroupMembership.user_id == user_id,
+            )
+        ).first() if group else None
+        return _capabilities(
+            meeting.owner_id == user_id,
+            bool(group and (group.owner_id == user_id or (group_member and group_member.role == "editor"))),
+            direct.role if direct else None,
         )
-    return capabilities
 
 
 def _build_meeting_response(meeting: Meeting, user_id: int | None = None) -> MeetingRead:
@@ -319,6 +325,7 @@ def create_meeting(
         media_type=_normalize_media_type(meeting.visual_breakdown_params),
         segments=[],
         speakers=None,
+        **_capabilities(True, False, None),
     )
 
 @router.get("/", response_model=List[MeetingRead])
@@ -346,8 +353,80 @@ def read_meetings(
         row_data = row._asdict()
         visual_breakdown_params = row_data.pop("visual_breakdown_params", None)
         row_data["media_type"] = _normalize_media_type(visual_breakdown_params)
+        direct_role = row_data.pop("direct_role")
+        group_owner = row_data.pop("group_owner_id")
+        group_role = row_data.pop("group_role")
+        row_data.update(_capabilities(
+            row_data["owner_id"] == current_user.id,
+            group_owner == current_user.id or group_role == "editor",
+            direct_role,
+        ))
         meetings.append(MeetingRead(**row_data))
     return meetings
+
+class MeetingMemberUpsert(BaseModel):
+    email: str
+    role: GroupMemberRole
+
+
+class MeetingMemberRead(BaseModel):
+    user_id: int
+    email: str
+    role: GroupMemberRole
+
+
+def _require_meeting_owner(session: Session, meeting_id: int, user_id: int) -> None:
+    meeting = session.get(Meeting, meeting_id)
+    if meeting is None:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    if meeting.owner_id != user_id:
+        raise HTTPException(status_code=403, detail="Only the meeting owner can manage access")
+
+
+@router.get("/{meeting_id}/members", response_model=list[MeetingMemberRead])
+def list_meeting_members(meeting_id: int, current_user: User = Depends(deps.get_current_active_user)):
+    with Session(engine) as session:
+        _require_meeting_owner(session, meeting_id, current_user.id)
+        rows = session.exec(
+            sqlmodel_select(User, MeetingMembership.role)
+            .join(MeetingMembership, MeetingMembership.user_id == User.id)
+            .where(MeetingMembership.meeting_id == meeting_id)
+            .order_by(User.id)
+        ).all()
+        return [MeetingMemberRead(user_id=user.id, email=user.email, role=role) for user, role in rows]
+
+
+@router.put("/{meeting_id}/members", response_model=MeetingMemberRead)
+def upsert_meeting_member(meeting_id: int, payload: MeetingMemberUpsert, current_user: User = Depends(deps.get_current_active_user)):
+    with Session(engine) as session:
+        _require_meeting_owner(session, meeting_id, current_user.id)
+        users = session.exec(sqlmodel_select(User).where(func.lower(User.email) == payload.email.strip().lower(), User.is_active.is_(True))).all()
+        if len(users) != 1:
+            raise HTTPException(status_code=404, detail="Active account not found")
+        user = users[0]
+        if user.id == current_user.id:
+            raise HTTPException(status_code=400, detail="Owner already has access")
+        grant = session.get(MeetingMembership, (meeting_id, user.id))
+        if grant is None:
+            grant = MeetingMembership(meeting_id=meeting_id, user_id=user.id, role=payload.role)
+        else:
+            grant.role = payload.role
+        session.add(grant)
+        session.commit()
+        return MeetingMemberRead(user_id=user.id, email=user.email, role=payload.role)
+
+
+@router.delete("/{meeting_id}/members/{user_id}", status_code=204)
+def delete_meeting_member(meeting_id: int, user_id: int, current_user: User = Depends(deps.get_current_active_user)):
+    with Session(engine) as session:
+        _require_meeting_owner(session, meeting_id, current_user.id)
+        grant = session.get(MeetingMembership, (meeting_id, user_id))
+        if grant is None:
+            raise HTTPException(status_code=404, detail="Member not found")
+        session.delete(grant)
+        session.commit()
+    return Response(status_code=204)
+
 
 @router.get("/{meeting_id}", response_model=MeetingRead)
 def read_meeting(
@@ -621,6 +700,7 @@ def ingest_youtube_url(
         group_id=meeting.group_id,
         segments=[],
         speakers=None,
+        **_capabilities(True, False, None),
     )
 
 
@@ -635,6 +715,7 @@ def resummarize_meeting(
     current_user: User = Depends(deps.get_current_active_user),
 ) -> Any:
     """Trigger re-summarization of a meeting using a specified (or default) template."""
+    meeting = meeting_service.require_editor_for_user(meeting_id, current_user.id)
     from celery import chain
     from app.worker import (
         _audit_headers,
@@ -646,7 +727,6 @@ def resummarize_meeting(
         stage_summarize,
     )
 
-    meeting = _get_meeting_for_access(meeting_id, current_user.id)
     admission = meeting_processing_audit.create_resummarize_run(meeting_id)
     if admission is None:
         raise HTTPException(
