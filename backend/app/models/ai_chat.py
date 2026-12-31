@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2025-2026 Afeef Janjua
-"""Persistent AI chat conversations scoped to one owner and one group."""
+"""Private conversations scoped to exactly one group or meeting."""
 
 from datetime import datetime
 from typing import Any, List, Optional
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import JSON, Column, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import JSON, CheckConstraint, Column, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, Relationship, SQLModel
 
@@ -21,15 +21,19 @@ class AIChatConversation(SQLModel, table=True):
     __tablename__ = "aichatconversation"
     __table_args__ = (
         Index("ix_aichatconversation_owner_group_updated", "owner_id", "group_id", "updated_at"),
+        Index("ix_aichatconversation_owner_meeting_updated", "owner_id", "meeting_id", "updated_at"),
+        CheckConstraint(
+            "(group_id IS NULL) <> (meeting_id IS NULL)",
+            name="ck_aichatconversation_one_scope",
+        ),
     )
 
     id: Optional[int] = Field(default=None, primary_key=True)
     owner_id: int = Field(
         sa_column=Column(Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
     )
-    group_id: int = Field(
-        sa_column=Column(Integer, ForeignKey("group.id", ondelete="CASCADE"), nullable=False, index=True)
-    )
+    group_id: Optional[int] = Field(default=None, foreign_key="group.id", ondelete="CASCADE", index=True)
+    meeting_id: Optional[int] = Field(default=None, foreign_key="meeting.id", ondelete="CASCADE", index=True)
     title: str = Field(sa_column=Column(String(CONVERSATION_TITLE_MAX_CHARS), nullable=False))
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow, index=True)
