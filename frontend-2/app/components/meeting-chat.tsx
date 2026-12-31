@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, memo, useState, type FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/app/components/ui/button";
@@ -14,6 +14,8 @@ import {
   type MeetingChatSummary,
 } from "@/app/lib/api";
 import {
+  citationPlugin,
+  sourcePreview,
   createRequestGate,
   meetingChatPayload,
   sourceSeekSeconds,
@@ -25,15 +27,79 @@ type Message = {
   sources: AIChatSource[];
 };
 
-export function MeetingChat({
-  meetingId,
-  onSeek,
-  canSeek,
-}: {
+type ChatProps = {
   meetingId: number;
   onSeek: (seconds: number) => void;
   canSeek: boolean;
-}) {
+};
+
+const Answer = memo(function Answer({
+  message, meetingId, canSeek, onSeek,
+}: ChatProps & { message: Message }) {
+  const details = useRef<HTMLDetailsElement>(null);
+  const sources = message.sources.filter(source => source.meeting_id === meetingId);
+
+  function citation(index: number) {
+    const source = sources[index];
+    if (!source) return null;
+    const seconds = canSeek ? sourceSeekSeconds(source, meetingId) : null;
+    const time = seconds === null ? null :
+      Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
+    return (
+      <button
+        type="button"
+        className="not-prose inline-flex items-center gap-1 rounded-md bg-primary/10 px-1.5 py-0.5 align-middle text-xs font-medium text-primary hover:bg-primary/20 hover:underline focus-visible:ring-2"
+        aria-label={time ? "Play at " + time : "View source " + (index + 1)}
+        onClick={() => {
+          if (seconds !== null) return onSeek(seconds);
+          if (!details.current) return;
+          details.current.open = true;
+          const row = details.current.querySelectorAll("li")[index];
+          row?.focus({ preventScroll: true });
+          row?.scrollIntoView({ block: "nearest" });
+        }}
+      >
+        {index + 1} · {time ? "Play at " + time : source.kind}
+      </button>
+    );
+  }
+
+  return (
+    <>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[citationPlugin(sources, meetingId)]}
+        components={{
+          span: ({ node, children }) => {
+            const index = node?.properties.dataCitation;
+            return typeof index === "number" ? citation(index) : <span>{children}</span>;
+          },
+        }}
+      >
+        {message.content}
+      </ReactMarkdown>
+      {sources.length > 0 && (
+        <details ref={details} className="not-prose mt-4 border-t pt-3 text-sm">
+          <summary className="cursor-pointer font-medium text-muted-foreground hover:text-foreground">
+            Sources ({sources.length})
+          </summary>
+          <ol className="mt-2 space-y-2">
+            {sources.map((source, index) => (
+              <li key={index} tabIndex={-1} className="rounded-lg bg-muted/40 p-3 focus:ring-2 focus:ring-primary">
+                {canSeek && sourceSeekSeconds(source, meetingId) !== null
+                  ? citation(index)
+                  : <span className="text-xs font-semibold capitalize">{index + 1} · {source.kind}</span>}
+                <p className="mt-1 leading-relaxed text-muted-foreground">{sourcePreview(source.text)}</p>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </>
+  );
+});
+
+export function MeetingChat({ meetingId, onSeek, canSeek }: ChatProps) {
   const [conversations, setConversations] = useState<MeetingChatSummary[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -182,7 +248,7 @@ export function MeetingChat({
   return (
     <section
       aria-label="Meeting AI chat"
-      className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)]"
+      className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[240px_minmax(0,1fr)]"
     >
       <aside className="space-y-3 rounded-lg border bg-card p-4">
         <div className="flex items-center justify-between">
@@ -256,39 +322,13 @@ export function MeetingChat({
               <p className="mb-2 text-xs font-semibold text-muted-foreground">
                 {item.role === "user" ? "You" : "Zabt"}
               </p>
-              <div className="prose prose-sm max-w-none break-words">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                  {item.content}
-                </ReactMarkdown>
+              <div className="prose prose-sm max-w-none [overflow-wrap:anywhere] [&_h1]:text-lg [&_h2]:text-base">
+                {item.role === "assistant" ? (
+                  <Answer message={item} meetingId={meetingId} canSeek={canSeek} onSeek={onSeek} />
+                ) : (
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.content}</ReactMarkdown>
+                )}
               </div>
-              {item.sources.length > 0 && (
-                <ul
-                  aria-label="Sources"
-                  className="mt-3 space-y-2 border-t pt-2"
-                >
-                  {item.sources.map((source, sourceIndex) => {
-                    const seconds = sourceSeekSeconds(source, meetingId);
-                    return (
-                      <li
-                        key={sourceIndex}
-                        className="text-xs text-muted-foreground"
-                      >
-                        <p>{source.text}</p>
-                        {seconds !== null && canSeek && (
-                          <button
-                            type="button"
-                            className="mt-1 text-primary underline"
-                            onClick={() => onSeek(seconds)}
-                          >
-                            Play at {Math.floor(seconds / 60)}:
-                            {String(Math.floor(seconds % 60)).padStart(2, "0")}
-                          </button>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
             </article>
           ))}
           {asking && <p role="status">Thinking...</p>}

@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Afeef Janjua
 "use client";
 
-import { useState, useEffect, useRef, useCallback, use } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, use } from "react";
 import { useRouter } from "next/navigation";
 import { usePostHog } from "posthog-js/react";
 import { assignMeetingGroup, cancelMeetingProcessingRun, fetchCurrentUser, getGroups, getMeeting, getMeetingProcessingAudit, updateMeetingSummary, restoreMeetingSummary, Meeting, updateMeetingType, reExtractIntelligence, listLanguages, reprocessMeeting, reindexMeeting, resummarizeMeeting, type GroupSummary, type LanguageEntry } from "@/app/lib/api";
@@ -153,6 +153,19 @@ export default function MeetingDetailPage({
   const [showOriginal, setShowOriginal] = useState(false);
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [showAccessDialog, setShowAccessDialog] = useState(false);
+  const [chatMeeting, setChatMeeting] = useState<number | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const offsets = useRef<Partial<Record<typeof activeTab, number>>>({});
+  useLayoutEffect(() => {
+    offsets.current = {};
+  }, [id]);
+  useLayoutEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = offsets.current[activeTab] ?? 0;
+  }, [activeTab, id]);
+  function switchTab(next: typeof activeTab) {
+    offsets.current[activeTab] = contentRef.current?.scrollTop ?? 0;
+    setActiveTab(next);
+  }
   const [chatSeek, setChatSeek] = useState<{ meetingId: number; seconds: number } | null>(null);
   const [reTranscribeOpen, setReTranscribeOpen] = useState(false);
   const [langCatalog, setLangCatalog] = useState<LanguageEntry[]>([]);
@@ -604,18 +617,18 @@ export default function MeetingDetailPage({
   return (
     <div className="relative flex flex-col h-full overflow-hidden">
       {/* Fixed header + tabs area */}
-      <div className="flex-shrink-0 px-6 pt-6 pb-0 space-y-3 border-b border-border bg-background">
+      <div className="shrink-0 max-h-[55%] overflow-y-auto px-4 pt-4 pb-3 sm:px-6 space-y-3 border-b border-border bg-background">
         {/* Row 1: Title + Status + Meeting Type */}
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex-1 min-w-0">
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="min-w-0 grow basis-[36rem]">
             <div className="flex items-center gap-3 mb-1">
               <h1 className="text-lg font-semibold text-foreground truncate">{meeting.title}</h1>
               <StatusBadge status={meeting.status} subStatus={meeting.sub_status} />
             </div>
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               {meeting.speakers && Object.keys(meeting.speakers).length > 0 && (
                 <>
-                  <span className="text-foreground/70 font-medium">
+                  <span className="max-w-full truncate text-foreground/70 font-medium">
                     {Object.values(meeting.speakers).map((s) => s.name).join(", ")}
                   </span>
                   <span className="text-border">·</span>
@@ -819,17 +832,19 @@ export default function MeetingDetailPage({
 
         {/* Row 2: Tabs only — clean, no action buttons here */}
         <Tabs
+          className="overflow-x-auto"
           value={activeTab}
           onValueChange={(value) => {
+            if (value === "chat") setChatMeeting(meeting.id);
             setChatSeek(null);
-            setActiveTab(value as "summary" | "transcript" | "structured" | "chat");
+            switchTab(value as typeof activeTab);
             if (value === "summary" && !summaryViewedFiredRef.current && meeting) {
               posthog?.capture('summary_viewed', { meeting_id: meeting.id });
               summaryViewedFiredRef.current = true;
             }
           }}
         >
-          <TabsList>
+          <TabsList className="gap-1 p-1 group-data-horizontal/tabs:h-10 [&_button]:px-1.5 [&_button]:text-xs sm:[&_button]:px-3 sm:[&_button]:text-sm">
             <TabsTrigger value="summary">Summary</TabsTrigger>
             <TabsTrigger value="transcript">Transcript</TabsTrigger>
             <TabsTrigger value="structured">Structured Output</TabsTrigger>
@@ -839,18 +854,27 @@ export default function MeetingDetailPage({
       </div>
 
       {/* Scrollable content area */}
-      <div className="flex-1 overflow-y-auto">
-        <div className="px-6 py-6 space-y-4">
+      <div
+        ref={contentRef}
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
+        <div className="space-y-4 px-4 py-5 sm:px-6">
           <MeetingProcessingAuditCard audit={processingAudit} loading={processingAuditLoading} />
 
-          {activeTab === "chat" && meeting.id === Number(id) && (
-            <MeetingChat key={meeting.id} meetingId={meeting.id}
-              canSeek={Boolean(meeting.status === "completed" && meeting.segments?.length && (meeting.audio_url || meeting.file_path))}
-              onSeek={(seconds) => {
-                setChatSeek({ meetingId: meeting.id, seconds });
-                setActiveTab("transcript");
-              }}
-            />
+          {/* Mount on first visit, then preserve the private thread and draft only for this meeting. */}
+          {(chatMeeting === meeting.id || activeTab === "chat") && meeting.id === Number(id) && (
+            <div hidden={activeTab !== "chat"}>
+              <MeetingChat
+                key={meeting.id}
+                meetingId={meeting.id}
+                canSeek={Boolean(meeting.status === "completed" && meeting.segments?.length && (meeting.audio_url || meeting.file_path))}
+                onSeek={(seconds) => {
+                  offsets.current.transcript = 0;
+                  setChatSeek({ meetingId: meeting.id, seconds });
+                  switchTab("transcript");
+                }}
+              />
+            </div>
           )}
 
           {/* Summary Tab Content */}
